@@ -1,3 +1,5 @@
+![Gemini 给 GPT 和困惑的程序员做双向翻译，DeepSeek 在一旁围观](assets/illustrations/gemini-translator-comic.png)
+
 # GeminiTranslator (`/gemitrans`)
 
 中文 | [English](README.en.md)

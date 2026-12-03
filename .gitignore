@@ -33,6 +33,9 @@ handoffs/
 *.db
 *.db-*
 
+# Local illustration references (not for publication)
+/assets/local-references/
+
 # Scratch / temporary artifacts
 tmp/
 scratch/
