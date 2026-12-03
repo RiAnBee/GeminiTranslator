@@ -1,0 +1,43 @@
+# Operating System & Editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Local user state, handoffs, logs, databases, secrets
+.gemitrans/
+*.local.md
+*.local.json
+state.json
+handoffs/
+.env
+.env.*
+*.log
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+
+# Scratch / temporary artifacts
+tmp/
+scratch/
+notes/
+drafts/
+dist/
+build/
+node_modules/
