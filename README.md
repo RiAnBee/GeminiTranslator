@@ -2,86 +2,132 @@
 
 中文 | [English](README.en.md)
 
-**让 Gemini 站在 `omp`（GPT-6.x / Astra）前面，当你的需求审讯官与双向翻译官。**
-
-GPT-6.x 系列模型（如 GPT-6.2 Astra）能力上限很高，但交互摩擦也极大：需求只要有一点隐含前提没写死，它就容易按自己的理解过度重构；而它的输出又经常堆满抽象术语和跳跃结论。  
-**GeminiTranslator (`/gemitrans`)** 把这个社区最佳实践固化成一个可跨 CLI / App / 终端复用的 Agent Skill：
-
-- **上行翻译（人话 → GPT 硬规格）**：先用自适应 `grill-me` 把你的模糊想法、约束和边界问透，再编译成结构紧凑、无歧义的 GPT-6.x 工程规格。
-- **下行翻译（GPT 黑话 → 人话决策）**：当你看不懂 `omp` 界面里吐出的内容时，优先问 Gemini，它会读取 `omp` 会话与终端现场，翻成“做了什么 / 哪里有风险 / 下一步选什么”。
-- **深度水合（接管已跑很久的 `omp` 会话）**：首次接入一个跑了很久的 `omp` session 时，自动按 `parentId` 树结构提取活跃分支、compaction 摘要、`context_notes`、子代理记录，并同时读取 **Magic Context**、**Claude Mem** 与 **OMP 原生记忆**。
-- **先确认弹窗、再投递**：编译好 Spec 后先展示给你审阅，并弹出交互式选择框（`发送！`），确认后才送进 `omp`。
-- **多终端适配 + 动态记忆**：支持 **Herdr**、**Tern**、**macOS Terminal.app**、**`omp -p --resume`** 与 **剪贴板兜底**，并自动记住你上次使用的终端偏好。
+**把 Gemini 放在你和 GPT 之间，担任需求审讯官与双向翻译官。**
 
 ---
 
-## 触发方式
+## 为什么做这件事：用户 · Gemini · GPT 的三角关系
 
-在支持 Agent Skills 的 Gemini 客户端（如 Antigravity CLI / App、Gemini CLI、T3 Code 等）中：
+以 **GPT-6.x（如 GPT-6.2 Astra）** 为代表的高上限模型能力极强，但在实际协作中往往存在极高的**双边沟通摩擦**：
 
-* 斜杠 / Skill 调用：`/gemitrans`（或 `$gemitrans`），后面直接粘贴 `omp` 的 **session ID / 前缀 / `.jsonl` 路径**，以及你的需求或想翻译的内容。
-* 自然语言触发词：`GeminiTranslator`、`申请中译中`、`请求中译中`、`gemini 救我`、`gemini 救救我`。
+* **输入门槛高**：只要需求里有一点隐含前提没写死，GPT 就容易按自己的假设悄然扩写、重构甚至改坏边界之外的代码。
+* **输出解码难**：它的回复常常跳过中间推理、堆满抽象术语或大段工程黑话，让人既看不清它到底做了什么，也难以快速判断哪里埋了坑。
 
-示例：
-
-```text
-/gemitrans 019a8c3d
-我想给支付回调加一个幂等校验，但别动旧的账务表结构。
-```
+而 **Gemini** 在另一侧恰恰擅长耐心对齐语境、追问模糊点、做结构化归纳与人话解释。**GeminiTranslator (`/gemitrans`)** 的核心目的，就是把三者的分工固定下来：
 
 ```text
-申请中译中 019a8c3d
-帮我看下 omp 刚才最后这轮到底改了啥，我没看懂它说的那个 state machine。
+                       [ 1. 聊需求 / 问困惑 / 拍板确认 ]
+  ┌──────────┐ ◀──────────────────────────────────────────▶ ┌──────────────┐
+  │   用户   │                                              │    Gemini    │
+  │ (决策者) │                                              │  (双向翻译官) │
+  └──────────┘                                              └──────────────┘
+       ▲                                                           │ ▲
+       │ [ 4. 你仍可直接旁观运行界面，                              │ │
+       │      看不懂优先问 Gemini，必要时再直接介入 ]               │ │
+       │                                                           ▼ │
+       │                      [ 2. 编译高约束 Spec（经确认后投递） ] │
+       │                      [ 3. 读取完整上下文与输出 → 翻成人话 ] │
+       ▼                                                             │
+  ┌──────────────────────────────────────────────────────────────────┘
+  │
+  ▼
+┌────────────────────────────┐
+│            GPT             │
+│  (高上限执行引擎 / 会话侧)  │
+└────────────────────────────┘
 ```
+
+* **用户负责意图与拍板**：把真正想清楚的业务规则、取舍偏好和“要不要发给 GPT 执行”的决定权留在自己手里。
+* **Gemini 负责对齐、编译与解读**：
+  * **上行（人 → GPT）**：先读懂已有现场，再通过类似 `grill-me` 的追问把歧义榨干，最后编译成结构紧凑、低歧义、强约束的工程 Spec；**弹出确认选择后才发送**。
+  * **下行（GPT → 人）**：读取执行侧的实时画面、会话历史与代码变更，剔除冗长铺垫与黑话，翻译成“做了什么 / 有哪些风险 / 下一步选什么”。
+* **GPT 负责硬核执行**：拿到的是边界清晰、验收标准明确的工作单，把算力集中花在实现和验证上，而不是猜用户想要什么。
+
+这个协作模型**本身不绑定任何特定终端、CLI 或桌面软件**——无论你用哪一家的命令行、IDE 还是独立客户端来运行 Gemini 与 GPT，这套双向翻译与把关流程都成立。
 
 ---
 
-## 工作流一览
+## 核心工作流（平台无关）
 
-```text
-用户输入 /gemitrans <session> ...
-   │
-   ▼
-[1] 深度水合 (omp_hydrate.py, 只读)
-    ├─ 检查 omp session lease 状态（是否被活跃 TUI 占用）
-    ├─ 沿 parentId 走完 JSONL 活跃分支 + compactions + context_notes + subagents
-    └─ 读取 Magic Context (context.db/store.db) + Claude Mem + OMP native memories
-   │
-   ▼
-[2] 路由判断
-    ├─ 新需求 / 纠偏 ──▶ [3] 自适应 grill-me（先查代码与历史，1~2 问/轮，可随时跳过）
-    │                        │
-    │                        ▼
-    │                    [4] 编译 GPT-6.x Spec ──▶ 交互式确认弹窗「发送！」
-    │                        │
-    │                        ▼
-    │                    [5] 多终端桥接投递 (omp_bridge.py)
-    │                        Herdr / Tern / Terminal.app / omp-resume / Clipboard
-    │
-    └─ 看不懂输出 ──────▶ [6] 中译中审计：人话结论 / 黑话拆解 / Spec 对账 / 下一步选项
-```
+1. **接管与深度水合（Deep Hydration）**
+   哪怕是在一个已经跑了很久的长会话中途首次请 Gemini 介入，Gemini 也必须先尽可能完整地读懂这个会话已经走过的所有历史、压缩摘要、分支状态，以及挂接的外部记忆/上下文库，再开口提问或翻译。
+2. **自适应需求审讯（Adaptive `grill-me`）**
+   先自行查阅代码库与已有会话记录，**不问能从现场查出来的事实**。根据任务风险自动切换深度：小改动 0–2 个问题快进；复杂改动顺着决策依赖树每轮抛 1–2 个高杠杆问题并附推荐默认值，用户随时可以说“够了 / 按推荐走”立即收口。
+3. **规格编译与确认门禁（Spec Compile & Send Gate）**
+   把对齐后的共识压成无废话的工程规格（目标、允许/禁止触碰范围、核心不变量、边缘情况、必须跑通的验证命令、输出汇报契约）。在发送给执行侧之前，**先完整展示 Spec，并通过交互式选项框让用户亲自确认「发送！」**。
+4. **下行“中译中”与风险审计（Output Interpreter）**
+   当你把 GPT 的输出扔给 Gemini，或让它直接查看执行侧最新进展时，固定按四段回传人话解读：**人话结论 → 黑话拆解 → Spec 履行与偷懒审计 → 下一步决策选项**。
 
 ---
 
-## 终端适配器与 Session Lease 保护
+## 开放架构与多平台适配规划
 
-`omp` 对正在运行的会话持有 OS 级写锁（Session Lease）。如果你已经开着 `omp` 界面，直接从后台跑 `omp -p --resume <id>` 会触发分叉（fork 出新文件），你眼前的界面也看不到新消息。
+为了让这套工作流可以不断覆盖更多终端、执行引擎与记忆后端（也方便更多朋友一起往里加适配器），项目把**提示词协议核心**与**本地适配器脚本**拆成四个正交扩展面：
 
-因此 `omp_bridge.py` 按以下方式工作，并在 `~/.config/gemitrans/state.json` 动态记住你上次使用的后端与目标：
-
-| 后端 | 适用场景 | 屏幕读取 | 投递方式 |
+| 扩展面 | 职责 | 当前已内置（`v0.1.0`） | 欢迎共建的适配方向 |
 |---|---|---|---|
-| **`herdr`** | 运行在 Herdr 窗格内（`HERDR_ENV=1`） | `herdr agent read` / `pane read` | `herdr agent prompt`（自动避开 `blocked` 审批态） |
-| **`tern`** | 运行在 Tern 窗格或能连上 Tern 守护进程 | `tern capture --surfaces` | `tern send paste` + `tern send keys Enter` |
-| **`terminal-app`** | macOS 自带 `Terminal.app` | AppleScript 读取标签页 `contents` | `pbcopy + Cmd+V + Return`；若无辅助功能权限则自动降级为单行 `do script` 指向手递规格文件 |
-| **`omp-resume`** | 目标 session **未被**活跃 TUI 占用时 | 读取 `.jsonl` | 先查 `omp session lease`，确认空闲后跑 `omp -p --resume` |
-| **`clipboard`** | 无终端控制权限或跨端迁移兜底 | — | 写入手递 `.md` 文件并复制到系统剪贴板 |
+| **前端 Gemini 宿主** | 触发 `/gemitrans`、提供交互式确认框 | 兼容 `SKILL.md` 与斜杠命令的客户端（如 Antigravity CLI / App、Gemini CLI、T3 Code 等） | 更多桌面端 / IDE 插件原生触发与弹窗封装 |
+| **执行端水合器** | 只读解析长会话历史、分支与子代理记录 | **`omp` (`oh-my-pi`)** JSONL 树解析 | `Codex CLI`、`OpenCode`、`Claude Code`、`Pi` 等 |
+| **记忆 / 上下文读取** | 补充读取长期记忆与历史压缩片段 | **Magic Context**、**Claude Mem**、**OMP 原生记忆** | 其他本地 SQLite / MCP 记忆库 |
+| **终端 / UI 投递桥** | 识别打开中的界面、安全投递、抓屏与记忆偏好 | **Herdr**、**Tern**、**macOS Terminal.app**、**`omp -p --resume`**、**剪贴板兜底** | `iTerm2`、`WezTerm`、`tmux`、`Zellij`、Linux 终端、桌面端 RPC 直连等 |
+
+如果你或朋友想新增某个终端或代理工具的适配，只需参照 `skills/gemitrans/scripts/` 的现有适配器接口补上对应模块与离线测试即可（详见 [CONTRIBUTING.md](CONTRIBUTING.md)）。
+
+---
+
+## 触发与日常用法
+
+在支持 Agent Skills 的 Gemini 客户端中：
+
+* **命令触发**：输入 `/gemitrans`（或 `$gemitrans`），后面可紧跟目标会话 ID / 前缀 / 会话路径，以及你的需求或想翻译的输出。
+* **自然语言触发**：直接说 `GeminiTranslator`、`申请中译中`、`请求中译中`、`gemini 救我` 或 `gemini 救救我`。
+
+```text
+# 场景 1：带着一个跑了一半的会话 ID，让 Gemini 先读透现场再一起讨论新需求
+/gemitrans 019a8c3d
+我想给支付回调加一个幂等校验，但千万别动现有的账务表结构。
+
+# 场景 2：看不懂执行侧刚刚吐出来的一堆输出，请求中译中
+申请中译中 019a8c3d
+它刚才改完后写了一大堆状态机迁移说明，我没看懂到底改了啥、安不安全。
+```
+
+---
+
+## 当前参考实现细节（`omp` + 多终端适配）
+
+> 以下为 `v0.1.0` 已落地的具体实现细节，当前主要围绕 `omp`（`oh-my-pi`）执行端与多终端环境打造。
+
+### 1. 深度水合器（`omp_hydrate.py`，纯只读）
+
+针对“已经跑过很长时间的 `omp` session 中途首次接入 `gemitrans`”场景，脚本会一次性读取并汇总：
+* **Session Lease 状态**：通过 `omp session lease --json` 判断当前会话是否被活 TUI 占用。
+* **JSONL 活跃分支树**：沿 `parentId` 反向追溯完整主链（自动剥离 `/tree` 切走或废弃分支，并另行提示），完整提取 `compaction` 压缩摘要、`branch_summary`、`context_notes` 最新修订、`todo` 状态、模型/思考档位变化及关联子代理记录。
+* **防超限与精读回溯**：默认保留全部用户提问、助手正文与记忆内容，仅折叠较早轮次中的超长工具输出，并标注 `--turn-range START:END --full-tools` 精确回查参数。
+* **伴生记忆与上下文库**：
+  * **Magic Context**（`~/.local/share/cortexkit/magic-context/context.db` / `store.db`）：`compartments`、`session_facts`、活跃 `notes`、`memories`、`primers`、`user_memories`
+  * **Claude Mem**（`~/.claude-mem/claude-mem.db` 及 `http://127.0.0.1:37728` 回退）：`session_summaries`、`observations`、`user_prompts`
+  * **OMP 原生记忆库**（`~/.omp/agent/memories*.db`）与工作区规则文件（`AGENTS.md` / `GEMINI.md` / `CLAUDE.md`）
+
+### 2. 多终端桥接与动态记忆（`omp_bridge.py`）
+
+`omp` 对活跃会话持有 OS 级写锁（Session Lease）：如果你正开着 `omp` 界面，直接从后台跑 `omp -p --resume` 会触发分叉（fork 出新会话），你眼前的界面也看不到新消息。
+
+因此桥接脚本会优先通过活终端投递，并在用户本地目录 `~/.config/gemitrans/state.json` 动态记住**全局上次使用的终端后端**与**各 session 对应的目标窗格**：
+
+| 后端 | 触发条件 / 适用场景 | 抓屏读取 | 安全投递方式 |
+|---|---|---|---|
+| **`herdr`** | 运行在 Herdr 窗格内（`HERDR_ENV=1`） | `herdr agent read` / `pane read` | `herdr agent prompt`（自动避开 `blocked` 审批阻塞态） |
+| **`tern`** | 检测到 Tern 守护进程与活跃窗格 | `tern capture --surfaces` | `tern send paste` + `tern send keys Enter`（自动过滤调用方自身窗格） |
+| **`terminal-app`** | macOS 系统且 `Terminal.app` 正在运行 | `osascript` 读取标签页 `contents` | `pbcopy + Cmd+V + Return`；若未授权辅助功能，自动保存手递 `.md` 文件并用单行 `do script` 指针投递 |
+| **`omp-resume`** | `omp session lease` 确认当前**未被占用** | 直接读 `.jsonl` | 执行 `omp -p --resume <id>`（若已被活 TUI 占用则默认拒绝，防止误分叉） |
+| **`clipboard`** | 跨环境通用兜底 | — | 写入手递 `.md` 文件并复制到系统剪贴板 |
 
 ---
 
 ## 安装
 
-依赖要求：**Python 3.9+**（仅使用标准库，无需额外 `pip install`）。
+依赖要求：**Python 3.9+**（仅使用标准库，无需 `pip install` 或 Node 构建）。
 
 ```bash
 git clone https://github.com/RiAnBee/GeminiTranslator.git
@@ -89,20 +135,20 @@ cd GeminiTranslator
 ./scripts/install.sh
 ```
 
-常用参数：
+常用安装参数：
 
 ```bash
-# 仅装到 ~/.agents/skills/gemitrans（默认软链接，后续 git pull 即更新）
+# 默认软链到 ~/.agents/skills/gemitrans（后续 git pull 即自动更新）
 ./scripts/install.sh
 
-# 改为复制文件，并同时安装到 Claude / Codex / Gemini 配置目录
+# 复制安装，并同步安装到 Claude / Codex / Gemini 配置目录
 ./scripts/install.sh --copy --also-claude --also-codex --also-gemini
 
-# 已存在旧版本时覆盖
+# 覆盖已存在的旧安装
 ./scripts/install.sh --force
 ```
 
-也可以作为插件直接挂载调试：
+也可直接以插件目录方式调试：
 
 ```bash
 omp --plugin-dir ./GeminiTranslator
@@ -110,36 +156,34 @@ omp --plugin-dir ./GeminiTranslator
 
 ---
 
-## 本地调试与验证
+## 本地测试与调试
 
-项目自带基于合成 Fixture 的纯离线测试套件（不会触碰你真实的 `~/.omp`、`~/.config/gemitrans` 或在线数据库）：
+项目内置基于临时合成 Fixture 与 mock CLI 的纯离线单元测试（不读取、不修改你真实的 `~/.omp`、`~/.config/gemitrans` 或在线数据库）：
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
 
-常用手动调试命令：
+手动探测本机环境与会话：
 
 ```bash
 # 列出最近的 omp 会话
 python3 skills/gemitrans/scripts/omp_hydrate.py list --cwd "$PWD"
 
-# 深度水合某个会话（含 Magic Context / Claude Mem）
+# 深度水合指定会话（含 Magic Context / Claude Mem）
 python3 skills/gemitrans/scripts/omp_hydrate.py inspect <SESSION_ID> --cwd "$PWD"
 
-# 探测可用终端后端与当前记住的默认偏好
+# 查看可用终端后端与当前动态记忆偏好
 python3 skills/gemitrans/scripts/omp_bridge.py discover --cwd "$PWD" --json
 ```
 
----
+### 沙箱与权限提示
 
-## 权限与沙箱说明
+如果 Gemini 运行在启用了终端沙箱的客户端（例如 Antigravity CLI 默认沙箱）中：
+* `omp_hydrate.py` 需要读取工作区外的 `~/.omp/agent/sessions/`、`~/.local/share/cortexkit/`、`~/.claude-mem/` 等目录；
+* `omp_bridge.py` 需要访问 Herdr / Tern socket、`osascript`（Terminal.app）或 `omp` 可执行文件。
 
-在开启终端沙箱的客户端（如 Antigravity CLI 默认沙箱）中：
-* `omp_hydrate.py` 需要读取 `~/.omp/agent/sessions/`、`~/.local/share/cortexkit/`、`~/.claude-mem/` 等路径；
-* `omp_bridge.py` 需要访问 Herdr / Tern socket、`osascript`（macOS Terminal.app）或 `omp` 二进制。
-
-如果宿主启用了严格沙箱，执行这两条脚本时按提示放行（或加入命令白名单）即可；**绝不要**把 `~/.config/gemitrans/state.json` 或个人会话日志提交到仓库中。
+按客户端提示授权放行对应命令（或加入允许列表）即可；运行时生成的 `~/.config/gemitrans/state.json` 与 `~/.local/state/gemitrans/handoffs/` 均位于用户 XDG 目录，不会污染项目仓库。
 
 ---
 
