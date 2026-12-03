@@ -348,6 +348,13 @@ with open({str(self.log_file)!r}, "a") as fh:
     fh.write("pbcopy len=" + str(len(data)) + "\\n")
 """,
         )
+        make_exec(
+            self.mock_bin / "pgrep",
+            """#!/usr/bin/env python3
+import os, sys
+sys.exit(1 if os.environ.get("MOCK_TERMINAL_RUNNING") == "0" else 0)
+""",
+        )
 
     def tearDown(self) -> None:
         self.tmp.cleanup()

@@ -401,11 +401,15 @@ def reconstruct_session_tree(session_path: Path) -> Dict[str, Any]:
     else:
         active_branch = headerless_entries
 
-    # Identify abandoned / non-active branch entries if any
+    # Identify abandoned / non-active branch entries (excluding sidecar telemetry like model_usage)
     parent_ids = {str(e.get("parentId")) for e in by_id.values() if e.get("parentId")}
+    abandoned_ids = [
+        eid for eid in ordered_ids
+        if eid not in active_ids and by_id[eid].get("type") not in ("model_usage",)
+    ]
     abandoned_tips: List[Dict[str, Any]] = []
-    for eid in ordered_ids:
-        if eid not in active_ids and eid not in parent_ids:
+    for eid in abandoned_ids:
+        if eid not in parent_ids:
             node = by_id[eid]
             abandoned_tips.append({
                 "id": eid,
@@ -418,7 +422,7 @@ def reconstruct_session_tree(session_path: Path) -> Dict[str, Any]:
         "header": header,
         "total_entries": len(entries),
         "active_branch": active_branch,
-        "abandoned_branch_count": max(0, len(ordered_ids) - len(active_ids)),
+        "abandoned_branch_count": len(abandoned_ids),
         "abandoned_tips": abandoned_tips[-5:],
         "parse_warnings": parse_warnings,
     }

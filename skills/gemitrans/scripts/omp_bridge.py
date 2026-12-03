@@ -401,11 +401,15 @@ def extract_tern_candidates(node: Any, cwd: Optional[str] = None, ctx_session: s
                 tname = str(obj.get("title") or obj.get("name") or cur_tab) if child_key in ("panes", "blocks") else cur_tab
                 walk(obj[child_key], cur_session, tname)
 
-        # Leaf block / pane check
+        # Leaf block / pane check (skip containers, exited blocks, and the calling pane)
         bid = obj.get("id") or obj.get("block_id") or obj.get("pane_id")
-        is_leaf = bid is not None and not any(k in obj for k in ("tabs", "windows", "sessions"))
-        if is_leaf:
+        is_container = any(k in obj for k in ("tabs", "windows", "sessions", "panes", "blocks", "children"))
+        is_leaf = bid is not None and not is_container
+        if is_leaf and obj.get("exited") is None:
             bid_str = str(bid)
+            caller_pane = os.environ.get("TERN_PANE", "")
+            if caller_pane and bid_str == caller_pane:
+                return
             title = str(obj.get("title") or obj.get("label") or "")
             prog = str(obj.get("program") or obj.get("command") or obj.get("process") or obj.get("kind") or "")
             bcwd = str(obj.get("cwd") or obj.get("dir") or "")
@@ -510,8 +514,13 @@ def probe_terminal_app() -> Dict[str, Any]:
     osascript = resolve_bin("osascript")
     if not osascript:
         return {"backend": "terminal-app", "available": False, "reason": "osascript not found"}
+    pgrep = resolve_bin("pgrep", ["/usr/bin/pgrep"])
+    if pgrep:
+        rc_pg, _, err_pg = run_cmd([pgrep, "-x", "Terminal"], timeout=2)
+        if rc_pg == 1 and not err_pg.strip():
+            return {"backend": "terminal-app", "available": False, "reason": "Terminal.app is not running"}
 
-    rc, out, err = run_cmd([osascript, "-e", TERMINAL_LIST_SCRIPT], timeout=5)
+    rc, out, err = run_cmd([osascript, "-e", TERMINAL_LIST_SCRIPT], timeout=2)
     if rc != 0:
         return {"backend": "terminal-app", "available": False, "reason": (err or out).strip()}
     s = out.strip()
