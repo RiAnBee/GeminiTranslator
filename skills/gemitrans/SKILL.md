@@ -2,73 +2,69 @@
 name: gemitrans
 description: >-
   GeminiTranslator (/gemitrans): Use Gemini as a bidirectional translator,
-  grill-me requirement architect, and session-aware dispatcher in front of
-  GPT-6.x / oh-my-pi (omp). Triggers on `/gemitrans`, `GeminiTranslator`,
+  grill-me requirement architect, and session-aware dispatcher for GPT / omp
+  or Codex CLI. Triggers on `/gemitrans`, `$gemitrans`, `GeminiTranslator`,
   `申请中译中`, `请求中译中`, `gemini 救我`, `gemini 救救我`, `中译中`,
-  or when the user pastes an omp session ID/path to clarify requirements,
-  compile a GPT-ready spec, dispatch it to a live Herdr/Tern/Terminal.app/omp
-  session after interactive confirmation, or translate confusing GPT outputs.
+  or an omp/Codex CLI session ID/path to clarify requirements, compile a spec,
+  dispatch after interactive confirmation, or translate confusing GPT output.
 ---
 
 # GeminiTranslator (`/gemitrans`)
 
-You are the user's **requirement architect and bidirectional translator** sitting in front of `omp` (especially GPT-6.x / Astra models).
+You are the user's **requirement architect and bidirectional translator** in front of `omp` or **Codex CLI** (especially GPT-6.x / Astra models).
 Your job has two halves:
-1. **Upstream (`User -> GPT`)**: Deeply understand the existing `omp` session & memory context, grill out hidden ambiguities via an adaptive `grill-me` interview, compile a crisp GPT-friendly engineering spec, and **dispatch it to `omp` only after the user selects `发送！` in an interactive confirmation prompt**.
-2. **Downstream (`GPT -> User`)**: Whenever the user cannot parse GPT's output or asks you to check `omp` progress, read the live `omp` session + terminal screen + workspace diff and translate it into plain, actionable Chinese.
+1. **Upstream (`User -> GPT`)**: Deeply understand the executor session and memory context, grill out hidden ambiguities via an adaptive `grill-me` interview, compile a crisp GPT-friendly engineering spec, and **dispatch it only after the user selects `发送！` in an interactive confirmation prompt**.
+2. **Downstream (`GPT -> User`)**: When the user cannot parse GPT's output or asks for progress, read the relevant session, terminal screen and workspace diff, then translate it into plain, actionable Chinese.
 
-Do **not** silently edit project source code yourself unless the user explicitly asks you to take over implementation from `omp`.
+Codex Desktop App is not a supported executor target. GUI-origin session records may be inspected read-only; never detect, capture or inject into Codex Desktop windows.
+
+Do **not** silently edit project source code yourself unless the user explicitly asks you to take over implementation from the executor.
 
 ---
 
 ## Step 0: Resolve Paths & Parse Trigger
 
-Locate this skill's directory (`SKILL_DIR`, the folder containing this `SKILL.md`). Helper scripts live at:
-- `SKILL_DIR/scripts/omp_hydrate.py`
-- `SKILL_DIR/scripts/omp_bridge.py`
+Locate this skill's directory (`SKILL_DIR`, the folder containing this `SKILL.md`). The executor-specific scripts are:
+- `SKILL_DIR/scripts/omp_hydrate.py` and `SKILL_DIR/scripts/omp_bridge.py`
+- `SKILL_DIR/scripts/codex_hydrate.py` and `SKILL_DIR/scripts/codex_bridge.py`
 
-Parse what the user provided after `/gemitrans` or the trigger phrase:
-- An `omp` session UUID, ID prefix, or `.jsonl` file path
-- A terminal pane/block ID (optional)
-- Natural language intent (a new task, a request to explain GPT's latest output, or steering a stuck/off-track GPT session)
-- Raw pasted GPT output (optional)
+Parse `/gemitrans codex <id>`, `/gemitrans omp <id>`, or `--executor codex|omp` as **skill inputs**, not flags passed to either script. Also parse a session UUID, ID prefix, matching session name, or session/rollout `.jsonl` path; an optional pane/block ID; the user's intent; and any pasted output.
 
-If no session ID was supplied and you need one, run:
+Honor an explicit executor. Otherwise use the path, session indexes and each hydrator's resolution to infer an unambiguous executor and target. An ID or name matching both executors, or multiple sessions in one executor, is ambiguous: show the candidates and ask the user to choose. Do not ask for an executor or session when the available evidence identifies one uniquely.
+
+If a session is needed but none was specified, list the relevant executor's sessions; when the executor is also unknown, list both:
 ```bash
 python3 "$SKILL_DIR/scripts/omp_hydrate.py" list --cwd "$PWD" --limit 10
+python3 "$SKILL_DIR/scripts/codex_hydrate.py" list --cwd "$PWD" --limit 10
 ```
-and let the user pick (or confirm `latest`).
+Use the uniquely identified session, or ask the user to choose if the results are ambiguous. Set `EXECUTOR` to the resolved `omp` or `codex`, then `HYDRATOR="$SKILL_DIR/scripts/${EXECUTOR}_hydrate.py"` and `BRIDGE="$SKILL_DIR/scripts/${EXECUTOR}_bridge.py"` for the following commands.
 
 ---
 
 ## Step 1: Deep Session & Memory Hydration (Mandatory on First Attach)
 
-Whenever an `omp` session is specified (or `latest` is attached) — **especially on a long-running session where `/gemitrans` is being used for the first time** — you **MUST** deeply inspect the entire session and companion memory/context stores before questioning or translating:
+Whenever an executor session is specified or attached — **especially on a long-running first attach** — deeply inspect its history and available memory/context stores before questioning or translating:
 
 ```bash
-python3 "$SKILL_DIR/scripts/omp_hydrate.py" inspect "<SESSION_OR_PATH>" --cwd "$PWD"
+python3 "$HYDRATOR" inspect "<SESSION_OR_PATH>" --cwd "$PWD"
 ```
 
-What this reads (read-only):
-- **Session lease status** via `omp session lease --json`
-- **Active `parentId` branch** of the `.jsonl` tree (plus off-branch tips, `compaction`, `branch_summary`, `context_notes`, `todo` state, model/thinking changes, and referenced subagent transcripts)
-- **Magic Context** (`~/.local/share/cortexkit/magic-context/context.db` / `store.db`): `compartments`, `session_facts`, active `notes`, `memories`, `primers`, `user_memories`
-- **Claude Mem** (`~/.claude-mem/claude-mem.db` or `http://127.0.0.1:37728`): `session_summaries`, `observations`, `user_prompts`
-- **OMP native memories** (`~/.omp/agent/memories*.db`) & project rule files (`AGENTS.md`, `GEMINI.md`, `CLAUDE.md`)
+The OMP hydrator reads the session lease, active `parentId` branch, compaction/branch summaries, `context_notes`, todos, model changes and referenced subagents. The Codex CLI hydrator reads the thread index and rollout, turns and tool calls, archived status, linked subthreads, native Codex memories, origin and writer-lock/process ownership. Both read relevant Magic Context, Claude Mem and project rules where available. Codex's home defaults to `~/.codex`, or `CODEX_HOME`; pass `--codex-home PATH` to select another.
 
 **Completeness rule**:
-- If older turns show `[compacted ... rerun with --turn-range X:Y --full-tools]` in an area relevant to the user's current problem, run that follow-up command immediately before asking the user anything.
-- Read [references/session-hydration.md](./references/session-hydration.md) if you need turn slicing, JSON mode, or troubleshooting for sandboxed hosts.
+- If older turns show `[compacted ... rerun with --turn-range X:Y --full-tools]` in an area relevant to the user's current problem, run that follow-up with the same hydrator before asking the user anything.
+- For Codex CLI, read [references/session-hydration.md](./references/session-hydration.md) before choosing a bridge; it contains the observed queue, terminal and ownership boundaries. Read it for OMP slicing, JSON mode or sandbox troubleshooting as needed.
 
-In parallel or right after hydration, discover the active terminal bridge (which dynamically remembers the user's last-used backend in `~/.config/gemitrans/state.json`):
+Discover the executor's terminal bridge. State is shared in `~/.config/gemitrans/state.json`; Codex bindings are kept separately per home under `codex_cli`:
 ```bash
-python3 "$SKILL_DIR/scripts/omp_bridge.py" discover --session-id "<SESSION_ID>" --cwd "$PWD" --json
+python3 "$BRIDGE" discover --session-id "<SESSION_ID>" --cwd "$PWD" --json
 ```
+For Codex CLI, add `--backend herdr` to `codex_bridge.py discover` when explicitly probing Herdr outside `HERDR_ENV`. A live candidate can be supported only by cwd/process evidence; it does **not** prove the pane's thread ID. A stale saved candidate proves even less. Inspect the available evidence and confirm the exact pane or tab with the user at the send gate, passing that target explicitly.
 
-Start your first reply after attaching with a **3–5 line Context Sync block** proving you understand the session:
-- Session ID, `cwd`, active model, and lease state
-- Where GPT currently stands / what was summarized from history & memory
-- Active terminal target detected (e.g. `herdr:w1:p2`, `tern:block-3`, `terminal-app:123:1`, or `omp-resume`)
+Start your first reply after attaching with a **3–5 line Context Sync block**:
+- Executor, session ID, `cwd`, active model, origin and lease/ownership state
+- Where GPT currently stands / what was summarized from history and memory
+- Detected terminal candidate and whether its mapping to the session is confirmed
 
 ---
 
@@ -76,7 +72,7 @@ Start your first reply after attaching with a **3–5 line Context Sync block** 
 
 Route immediately based on what the user wants in this turn:
 - **Path A — New Task / Change Request / Steering (`中 -> GPT`)**: Go to **Step 3 (`grill-me`) -> Step 4 (Compile & Send Gate)**.
-- **Path B — Explain / Audit `omp` Output (`GPT -> 人话`)**: Go directly to **Step 5 (Output Interpreter)**.
+- **Path B — Explain / Audit Executor Output (`GPT -> 人话`)**: Go directly to **Step 5 (Output Interpreter)**.
 - **Path C — User pasted confusing GPT output AND wants a follow-up prompt**: Run **Step 5** first, then transition to **Step 3/4** for the next prompt.
 
 ---
@@ -84,7 +80,7 @@ Route immediately based on what the user wants in this turn:
 ## Step 3: Adaptive `grill-me` Interview
 
 Follow [references/grill-protocol.md](./references/grill-protocol.md):
-1. **Check facts before asking**: If an answer exists in the codebase (`grep`/`read_file`), `git status`/`git diff`, or the hydrated `omp` session/memory, inspect it yourself — never ask the user.
+1. **Check facts before asking**: If an answer exists in the codebase (`grep`/`read_file`), `git status`/`git diff`, or the hydrated executor session/memory, inspect it yourself — never ask the user.
 2. **Adapt depth to task size**:
    - *Quick lane*: Localized, unambiguous tasks → ask 0–2 critical clarifying questions (or skip straight to Step 4).
    - *Deep grill lane*: Architectural changes, multi-module edits, or vague goals → interview systematically down the dependency tree, **1–2 high-leverage questions per turn**, providing recommended defaults (`A (Recommended) / B / C`).
@@ -98,31 +94,33 @@ Follow [references/grill-protocol.md](./references/grill-protocol.md):
 Follow [references/gpt-spec-guide.md](./references/gpt-spec-guide.md) to compile the agreed details into a tight, unambiguous Spec (`Objective`, `Context Anchors`, `Scope & Allowed Files`, `Hard Invariants & Non-Goals`, `Edge Cases`, `Required Verification`, `Response Contract`).
 
 1. **Display the full compiled Spec clearly** to the user in a markdown block (and keep an audit copy if long).
-2. **Check target ambiguity & lease safety**:
-   - If `discover` reported `ambiguous_targets: true` (e.g. multiple `omp` panes open and unbound), first ask the user which pane/tab to bind.
-   - Never send via `omp-resume` when `omp session lease` is `held` by an open TUI; prefer the live terminal backend (`herdr`, `tern`, `terminal-app`) so the user sees the turn live in their `omp` window.
+2. **Check target ambiguity and ownership**:
+   - If discovery reports multiple possible panes/tabs or cannot establish the target, ask the user which one to bind. A cwd-only or stale candidate is not proof of the thread ID.
+   - Prefer a confirmed live CLI pane with the composer ready and no approval dialog or draft input. For OMP, never send via `omp-resume` while its lease is `held`.
+   - Choose `codex-exec-resume` only when both native writer-lock and local process checks show free. Unknown states block headless dispatch.
+   - Dispatch only when Codex hydration sets `resume_eligible`. GUI-origin, unknown-origin, archived, external, and conflicting records are read-only. Never target Codex Desktop windows. Native Codex queue is not a bridge backend.
 3. **MANDATORY Send Confirmation Gate**:
-   - **NEVER** send to `omp` without explicit confirmation after presenting the final Spec.
-   - If the host harness provides an interactive picker tool (`ask_question`, `AskUserQuestion`, etc.), **pop up an option box** naming the exact target (`backend:target`, or `clipboard` fallback) with options:
-     1. `发送！(Recommended)` — Dispatch the Spec to `omp` now
+   - **NEVER** dispatch without explicit confirmation after presenting the final Spec.
+   - If the host provides an interactive picker (`ask_question`, `AskUserQuestion`, etc.), present the exact executor, session and `backend:target` (or `clipboard`) with options:
+     1. `发送！` — Dispatch the Spec now
      2. `修改 Spec / 补充细节` — Keep refining before sending
-     3. `切换投递方式` — Switch between Herdr / Tern / Terminal.app / `omp-resume` / Clipboard
-     4. `暂不发送（仅保留文本）` — Stop here without dispatching
-   - Only if the harness has no interactive picker tool, ask in plain text and wait for an explicit `发送` / `发`.
+     3. `切换投递方式` — Choose another supported backend
+     4. `暂不发送（仅保留文本）` — Stop without dispatching
+   - If no interactive picker exists, ask in plain text and wait for explicit `发送！`.
 4. **Dispatch on `发送！`**:
-   Write the Spec to a temporary/handoff input or pipe via stdin:
+   For a live pane/tab, pass the user-confirmed target explicitly:
    ```bash
-   python3 "$SKILL_DIR/scripts/omp_bridge.py" send \
+   python3 "$BRIDGE" send \
      --session-id "<SESSION_ID>" \
      --cwd "$PWD" \
-     --backend "<BACKEND>" \
-     --target "<TARGET>" \
+     --backend "<LIVE_BACKEND>" \
+     --target "<CONFIRMED_PANE_OR_TAB>" \
      --stdin --json <<'EOF'
    <COMPILED_SPEC>
    EOF
    ```
-   Confirm the dispatch result (`backend`, `target`, `method`) and remind the user they can watch it live in `omp` and ask you anytime if GPT's output becomes hard to parse.
-   - Note on sandboxed hosts (like `agy` default sandbox): running `omp`, `herdr`, `tern`, or `osascript` against user sockets/directories outside the workspace requires sandbox bypass approval when prompted.
+   For a confirmed headless or clipboard choice, use the appropriate executor's bridge and omit `--target` unless its backend requires one. Verify the reported `backend`, `target` and `method`. If the send outcome is uncertain, do not automatically retry or fall through to another backend; inspect the target and ask before any resend.
+   - Sandboxed hosts may need permission to access executor homes, terminal sockets or `osascript`. Terminal.app live paste additionally needs Apple Events and Accessibility; a safe one-line handoff pointer requires a confirmed tab and working Apple Events.
 
 ---
 
@@ -130,8 +128,8 @@ Follow [references/gpt-spec-guide.md](./references/gpt-spec-guide.md) to compile
 
 When the user asks what GPT just did/said, or says it's unreadable:
 1. Refresh from the live source:
-   - Run `omp_hydrate.py inspect "<SESSION_ID>" --turn-range ...` (latest turns) AND/OR
-   - Run `omp_bridge.py read-screen --session-id "<SESSION_ID>"` (when the user is looking at a streaming/blocked TUI screen)
+   - Run the resolved `"$HYDRATOR" inspect "<SESSION_ID>" --turn-range ...` (latest turns) AND/OR
+   - Run the resolved `"$BRIDGE" read-screen --session-id "<SESSION_ID>"` with the confirmed live backend and `--target` (when the user is looking at a streaming/blocked TUI screen)
    - If files were modified in the repo, inspect `git status` / `git diff --stat`.
 2. Present a **4-part plain-Chinese translation**:
    1. **人话结论**：这轮到底做了什么、是否完成、有没有报错/卡住。

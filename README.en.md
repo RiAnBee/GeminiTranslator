@@ -6,6 +6,8 @@
 
 **Put Gemini between you and GPT to probe your requirements and translate in both directions.**
 
+**v0.2.0 includes Codex CLI and OMP adapters. Codex Desktop App is not supported**: GUI-origin sessions are available for read-only inspection only; desktop windows are neither captured nor injected.
+
 ---
 
 ## Why This Project Exists: The User, Gemini, and GPT
@@ -17,24 +19,12 @@ Models such as **GPT-6.x (e.g. GPT-6.2 Astra)** can tackle demanding work, but c
 
 **Gemini** is good at taking the time to establish context, asking about ambiguities, organizing information, and explaining it in plain language. **GeminiTranslator (`/gemitrans`)** gives each of the three participants a defined role:
 
-```text
-            [ 1. Discuss requirements / Ask questions / Confirm decisions ]
-  ┌────────────────┐ ◀──────────────────────────────────▶ ┌────────────────────┐
-  │      User      │                                      │       Gemini       │
-  │ Decision-maker │                                      │ Two-way translator │
-  └────────────────┘                                      └────────────────────┘
-           ▲                                                       │  ▲
-           │ 4. Watch the live execution UI directly;                │  │
-           │    ask Gemini first if confused,                       │  │
-           │    and step in if needed.                              │  │
-           │                                                       │  │
-           │      2. Compile a strict Spec; send after approval.   │  │
-           │      3. Read all context and output; explain plainly. │  │
-           ▼                                                       ▼  │
-  ┌────────────────────────────────────────────────────────────────────┐
-  │                                 GPT                                │
-  │              High-ceiling execution engine / session               │
-  └────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    U["User (decision-maker)"] <-->|"1. Discuss and confirm"| G["Gemini (two-way translator)"]
+    G -->|"2. Send approved spec"| P["GPT (execution engine)"]
+    P -->|"3. Read context and translate"| G
+    U <-->|"4. Watch and intervene when needed"| P
 ```
 
 * **The user owns intent and final decisions**: You decide the business rules and trade-offs you have worked out, and whether to send the work to GPT.
@@ -64,12 +54,12 @@ This collaboration model **does not depend on any particular terminal, CLI, or d
 
 To support more terminals, execution engines, and memory backends, the project separates the **core prompt protocol** from the **local adapter scripts** across four independent extension points:
 
-| Extension Point | Responsibility | Built In (`v0.1.0`) | Where Contributions Are Welcome |
+| Extension Point | Responsibility | Built In (`v0.2.0`) | Where Contributions Are Welcome |
 |---|---|---|---|
 | **Gemini host** | Trigger `/gemitrans` and offer an interactive confirmation dialog | Clients that support `SKILL.md` and slash commands (e.g. Antigravity CLI / App, Gemini CLI, T3 Code) | IDE and desktop app integrations |
-| **Executor hydrator** | Read and parse long-session histories, branches, and subagent records without modifying them | **`omp` (`oh-my-pi`)** JSONL tree parser | `Codex CLI`, `OpenCode`, `Claude Code`, `Pi`, etc. |
-| **Memory / context reader** | Read long-term memory and compacted context | **Magic Context**, **Claude Mem**, **OMP native memory** | Other memory backends / SQLite databases |
-| **Terminal / UI bridge** | Identify the open UI, safely send instructions, read the screen, and remember preferences | **Herdr**, **Tern**, **macOS Terminal.app**, **`omp -p --resume`** (lease-checked), **clipboard fallback** | `iTerm2`, `WezTerm`, `Zellij`, Linux terminals, RPC for standalone clients |
+| **Executor hydrator** | Read long-session histories, branches, and subagent records without modifying them | **`omp` (`oh-my-pi`)** JSONL tree and **Codex CLI** rollouts and indexes | `OpenCode`, `Claude Code`, `Pi`, etc. |
+| **Memory / context reader** | Read long-term memory and compacted context | **Magic Context**, **Claude Mem**, **OMP and Codex native memory** | Other memory backends / SQLite databases |
+| **Terminal / UI bridge** | Identify the open UI, safely send instructions, read the screen, and remember preferences | **Herdr**, **Tern**, **macOS Terminal.app**, guarded **OMP / Codex CLI headless resume**, **clipboard fallback** | `iTerm2`, `WezTerm`, `tmux`, `Zellij`, Linux terminals |
 
 To add an adapter for another terminal or executor, follow the existing interfaces under `skills/gemitrans/scripts/` and add offline tests. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -79,7 +69,7 @@ To add an adapter for another terminal or executor, follow the existing interfac
 
 In Gemini clients that support Agent Skills:
 
-* **Command**: Use `/gemitrans` (or `$gemitrans`), optionally followed by a target session ID, ID prefix, session file path, or your request.
+* **Command**: Use `/gemitrans` (or `$gemitrans`), optionally followed by `codex` or `omp`, a session ID, ID prefix, name or path, and your request.
 * **Natural language**: Say `GeminiTranslator`, `申请中译中`, `请求中译中`, `gemini 救我`, or `gemini 救救我`.
 
 ```text
@@ -90,15 +80,23 @@ I want to add an idempotency check to the payment callback. Do not change the ex
 # Scenario 2: Make sense of output the executor just produced
 申请中译中 019a8c3d
 It just gave me a long explanation of a state machine migration. I couldn't tell what changed or whether it's safe.
+
+# Scenario 3: Attach to a Codex CLI session and prepare a spec
+/gemitrans codex 019a8c3d
+Inspect the existing implementation first, then help me agree on the scope.
 ```
+
+`/gemitrans codex <id>` and `--executor codex|omp` are skill inputs, not flags to Codex or the adapter scripts. Without an explicit executor, the skill infers one from an unambiguous rollout path, name, or ID and asks you to choose only when there are multiple matches.
 
 ---
 
-## Current Reference Implementation (`omp` + Multi-Terminal Support)
+## Current Reference Implementation (OMP, Codex CLI + Multi-Terminal Support)
 
-> These implementation details describe what ships in `v0.1.0`, currently centered on `omp` (`oh-my-pi`) and multi-terminal setups.
+> `v0.2.0` includes OMP and Codex CLI adapters. Codex Desktop App is excluded from terminal discovery, capture, and dispatch.
 
-### 1. Deep Hydrator (`omp_hydrate.py`, Read-Only)
+### 1. Deep Hydrators (Read-Only)
+
+**OMP: `omp_hydrate.py`**
 
 When `/gemitrans` first joins an `omp` session that has been running for a long time, the script gathers the following in one pass:
 * **Session Lease status**: Use `omp session lease --json` to check whether an active TUI owns the session.
@@ -109,11 +107,13 @@ When `/gemitrans` first joins an `omp` session that has been running for a long 
   * **Claude Mem** (`~/.claude-mem/claude-mem.db`, with `http://127.0.0.1:37728` as a fallback): `session_summaries`, `observations`, `user_prompts`
   * **OMP native memory** (`~/.omp/agent/memories*.db`) and workspace rule files (`AGENTS.md` / `GEMINI.md` / `CLAUDE.md`)
 
-### 2. Multi-Terminal Bridge and Saved Preferences (`omp_bridge.py`)
+**Codex CLI: `codex_hydrate.py`** reads thread indexes, rollouts, archived sessions, subthreads, and native Codex memories from `CODEX_HOME` (default `~/.codex`, overridable with `--codex-home`), plus Magic Context, Claude Mem, and project rules. It reports session origin, model, working directory, writer lock, and local process status. Desktop-origin sessions are read-only.
+
+### 2. Multi-Terminal Bridges and Saved Preferences
 
 `omp` holds an OS-level write lock (Session Lease) on active sessions. If the session is already open in the `omp` TUI, running `omp -p --resume` in the background will fork it, and the new messages won't appear in the UI you're looking at.
 
-The bridge therefore sends to a live terminal first, and remembers both **the most recently used terminal backend** and **the target pane for each session** in your local `~/.config/gemitrans/state.json`:
+The OMP bridge prefers a live terminal and remembers backends and session bindings in `~/.config/gemitrans/state.json`. OMP and Codex share `bridge_state.py` and the same state file; Codex bindings are stored under `codex_cli`, separated by `CODEX_HOME`, without clobbering OMP state.
 
 | Backend | When It Applies | Screen Reading | Safe Dispatch |
 |---|---|---|---|
@@ -122,6 +122,14 @@ The bridge therefore sends to a live terminal first, and remembers both **the mo
 | **`terminal-app`** | `Terminal.app` is running on macOS | Read tab `contents` with `osascript` | `pbcopy` + Cmd+V + Return; without Accessibility permission, save a handoff `.md` and pass its path in a one-line `do script` command |
 | **`omp-resume`** | `omp session lease` confirms the session is **not owned** | Read the `.jsonl` file directly | Run `omp -p --resume <id>` (refuse by default if a live TUI owns the lease, to prevent unintended forks) |
 | **`clipboard`** | General-purpose fallback | — | Write a handoff `.md` and copy it to the system clipboard |
+
+**Codex CLI: `codex_bridge.py`** prefers a confirmed live pane in Herdr, Tern, or Terminal.app. By default, `codex-exec-resume` requires a free native writer lock and no matching live pane or process. `--allow-conflict` and `--force` override only a known pane or process match, never the native lock, unknown states, or read-only restrictions. A cwd match does not identify the open thread. Confirm the exact pane and that its composer is ready before passing `--target`. An uncertain send does not trigger an automatic retry.
+
+Outside `HERDR_ENV`, use `codex_bridge.py discover --backend herdr` to explicitly discover Herdr. When its integration hook is absent, pane and process inspection can still find Codex CLI. Tern uses paste + Enter. Terminal.app paste requires macOS Apple Events and Accessibility permissions. If paste is unavailable, the bridge can send a one-line handoff-file pointer to the confirmed tab as long as Apple Events is authorized. Clipboard handoff is also available.
+
+**Isolated testing with Codex CLI 0.171.0:** Herdr and Tern displayed replies to long multiline input in the same TUI, and a bracketed paste of 5,799 characters / 7,089 bytes remained intact with and without the daemon. Terminal.app passed offline mock tests and AppleScript compilation checks; live GUI dispatch was not tested end to end for this release.
+
+Native `queue` depends on mode: it executed and appeared in an open daemon-backed TUI, but stayed pending under `--no-daemon`, with a no-daemon warning from `--resume`. With the TUI closed, items stayed pending without a daemon; with a daemon running, `queue --resume` started them headlessly. `codex exec resume` conflicts with an active writer, and the daemon may retain the lock after the TUI exits; wait for release. The bridge does not expose queue as a backend, so enqueueing is not mistaken for delivery. See the [session hydration reference](skills/gemitrans/references/session-hydration.md) for the full observations.
 
 ---
 
@@ -148,6 +156,8 @@ Common installation options:
 ./scripts/install.sh --force
 ```
 
+`--also-codex` only installs this skill into Codex as a **host**. It is not required to dispatch to an installed Codex CLI from another host.
+
 You can also load the project directly as a plugin for debugging:
 
 ```bash
@@ -158,9 +168,10 @@ omp --plugin-dir ./GeminiTranslator
 
 ## Local Testing and Debugging
 
-The project includes fully offline unit tests with temporary synthetic fixtures and mock CLIs. They do not read or modify your real `~/.omp`, `~/.config/gemitrans`, or online databases.
+The project includes offline tests using temporary synthetic fixtures and mock CLIs; they do not read or modify real user sessions, state, or databases. Run the full checks:
 
 ```bash
+python3 -m py_compile skills/gemitrans/scripts/*.py tests/*.py
 python3 -m unittest discover -s tests -v
 ```
 
@@ -171,17 +182,24 @@ Inspect the local environment and sessions manually:
 python3 skills/gemitrans/scripts/omp_hydrate.py list --cwd "$PWD"
 
 # Deep hydration (including Magic Context / Claude Mem)
-python3 skills/gemitrans/scripts/omp_hydrate.py inspect <SESSION_ID> --cwd "$PWD"
+python3 skills/gemitrans/scripts/omp_hydrate.py inspect "<SESSION_ID>" --cwd "$PWD"
 
 # Detect the available terminal backends and current saved preferences
 python3 skills/gemitrans/scripts/omp_bridge.py discover --cwd "$PWD" --json
+
+# List and read-only inspect Codex CLI sessions (use --codex-home for another home)
+python3 skills/gemitrans/scripts/codex_hydrate.py list --cwd "$PWD"
+python3 skills/gemitrans/scripts/codex_hydrate.py inspect "<SESSION_ID>" --cwd "$PWD"
+
+# Inspect Codex CLI targets; add --backend herdr outside HERDR_ENV if needed
+python3 skills/gemitrans/scripts/codex_bridge.py discover --cwd "$PWD" --json
 ```
 
 ### Sandbox and Permissions
 
 If Gemini runs in a sandboxed terminal client (for example, Antigravity CLI's default sandbox):
-* `omp_hydrate.py` needs to read paths outside the workspace: `~/.omp/agent/sessions/`, `~/.local/share/cortexkit/`, `~/.claude-mem/`, etc.
-* `omp_bridge.py` needs access to the Herdr / Tern socket, `osascript` (Terminal.app), or the `omp` executable.
+* Hydrators need to read OMP sessions, `CODEX_HOME`, Magic Context, and Claude Mem outside the workspace.
+* Bridges need access to Herdr / Tern sockets, `osascript` (Terminal.app), or the `omp` / `codex` executables.
 
 Grant the relevant access in the client when prompted (or add it to the allowlist). Runtime state and handoff files live in the user's XDG directories (`~/.config/gemitrans/` and `~/.local/state/gemitrans/handoffs/`), not in the repository.
 
@@ -192,6 +210,11 @@ Grant the relevant access in the client when prompted (or add it to the allowlis
 ```text
 GeminiTranslator/
 ├── .claude-plugin/plugin.json
+├── .gitattributes
+├── .gitignore
+├── assets/illustrations/
+│   ├── NOTICE
+│   └── gemini-translator-comic.png
 ├── commands/gemitrans.md
 ├── skills/gemitrans/
 │   ├── SKILL.md
@@ -200,10 +223,16 @@ GeminiTranslator/
 │   │   ├── grill-protocol.md
 │   │   └── session-hydration.md
 │   └── scripts/
-│       ├── omp_hydrate.py
-│       └── omp_bridge.py
+│       ├── bridge_state.py
+│       ├── codex_bridge.py
+│       ├── codex_hydrate.py
+│       ├── codex_runtime.py
+│       ├── omp_bridge.py
+│       └── omp_hydrate.py
 ├── scripts/install.sh
-├── tests/test_gemitrans.py
+├── tests/
+│   ├── test_codex_adapter.py
+│   └── test_gemitrans.py
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
 ├── LICENSE

@@ -705,7 +705,7 @@ def safe_query(conn: sqlite3.Connection, sql: str, params: Sequence[Any] = ()) -
         return []
 
 
-def hydrate_magic_context(session_id: str, cwd: str) -> Dict[str, Any]:
+def hydrate_magic_context(session_id: str, cwd: str, *, open_db=None) -> Dict[str, Any]:
     env_db = os.environ.get("MAGIC_CONTEXT_DB", "").strip()
     data_home = get_xdg_data_home()
     candidates = []
@@ -734,7 +734,7 @@ def hydrate_magic_context(session_id: str, cwd: str) -> Dict[str, Any]:
     placeholders = ",".join("?" for _ in proj_cands) if proj_cands else ""
 
     for db_path in candidates:
-        conn = open_sqlite_ro(db_path, warnings=result["warnings"])
+        conn = (open_db or open_sqlite_ro)(db_path, warnings=result["warnings"])
         if not conn:
             continue
         result["found"] = True
@@ -878,7 +878,7 @@ def compute_claude_mem_projects(cwd: str) -> List[str]:
     return slugs
 
 
-def hydrate_claude_mem(session_id: str, cwd: str, allow_http: bool = True) -> Dict[str, Any]:
+def hydrate_claude_mem(session_id: str, cwd: str, allow_http: bool = True, *, open_db=None) -> Dict[str, Any]:
     env_db = os.environ.get("CLAUDE_MEM_DB", "").strip()
     db_path = Path(env_db).expanduser() if env_db else (Path.home() / ".claude-mem" / "claude-mem.db")
     base_url = os.environ.get("CLAUDE_MEM_URL", "http://127.0.0.1:37728").rstrip("/")
@@ -894,7 +894,7 @@ def hydrate_claude_mem(session_id: str, cwd: str, allow_http: bool = True) -> Di
         "http_search_results": [],
     }
 
-    conn = open_sqlite_ro(db_path, warnings=result["warnings"])
+    conn = (open_db or open_sqlite_ro)(db_path, warnings=result["warnings"])
     if conn:
         result["found"] = True
         try:

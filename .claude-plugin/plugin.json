@@ -1,7 +1,8 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "gemitrans",
-  "description": "GeminiTranslator (/gemitrans): Use Gemini as a bidirectional translator, grill-me spec architect, and session-aware dispatcher in front of GPT / omp. 申请中译中 / 请求中译中 / gemini 救我。",
+  "version": "0.2.0",
+  "description": "GeminiTranslator (/gemitrans): Use Gemini as a bidirectional translator, grill-me spec architect, and session-aware dispatcher for GPT / omp or Codex CLI. Codex Desktop origins are read-only. 申请中译中 / 请求中译中 / gemini 救我。",
   "author": {
     "name": "Donglin",
     "url": "https://github.com/RiAnBee"
@@ -13,6 +14,7 @@
     "gemini",
     "gpt",
     "omp",
+    "codex-cli",
     "translator",
     "grill-me",
     "spec",

@@ -23,68 +23,14 @@ import shutil
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from bridge_state import get_handoffs_dir, get_state_file, load_state, now_iso, update_state
+
 
 SUPPORTED_BACKENDS = ("herdr", "tern", "terminal-app", "omp-resume", "clipboard")
-
-
-def now_iso() -> str:
-    return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
-
-
-def get_state_file() -> Path:
-    override = os.environ.get("GEMITRANS_STATE_FILE", "").strip()
-    if override:
-        return Path(override).expanduser()
-    xdg_cfg = os.environ.get("XDG_CONFIG_HOME", "").strip()
-    base = Path(xdg_cfg).expanduser() if xdg_cfg else (Path.home() / ".config")
-    return base / "gemitrans" / "state.json"
-
-
-def get_handoffs_dir() -> Path:
-    override = os.environ.get("GEMITRANS_HANDOFFS_DIR", "").strip()
-    if override:
-        return Path(override).expanduser()
-    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
-    base = Path(xdg_state).expanduser() if xdg_state else (Path.home() / ".local" / "state")
-    return base / "gemitrans" / "handoffs"
-
-
-def load_state() -> Dict[str, Any]:
-    path = get_state_file()
-    default: Dict[str, Any] = {
-        "version": 1,
-        "last_backend": None,
-        "last_target": None,
-        "last_session_id": None,
-        "last_cwd": None,
-        "updated_at": None,
-        "session_bindings": {},
-    }
-    try:
-        if not path.is_file():
-            return default
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            return default
-        default.update(data)
-        if not isinstance(default.get("session_bindings"), dict):
-            default["session_bindings"] = {}
-        return default
-    except Exception:
-        return default
-
-
-def save_state(state: Dict[str, Any]) -> Path:
-    path = get_state_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
-    return path
 
 
 def record_binding(
@@ -93,23 +39,22 @@ def record_binding(
     session_id: Optional[str] = None,
     cwd: Optional[str] = None,
 ) -> Dict[str, Any]:
-    state = load_state()
-    ts = now_iso()
-    state["last_backend"] = backend
-    state["last_target"] = target
-    if session_id:
-        state["last_session_id"] = session_id
-    if cwd:
-        state["last_cwd"] = cwd
-    state["updated_at"] = ts
-    if session_id:
-        state["session_bindings"][session_id] = {
-            "backend": backend,
-            "target": target,
-            "cwd": cwd,
-            "updated_at": ts,
-        }
-    save_state(state)
+    with update_state() as state:
+        ts = now_iso()
+        state["last_backend"] = backend
+        state["last_target"] = target
+        if session_id:
+            state["last_session_id"] = session_id
+        if cwd:
+            state["last_cwd"] = cwd
+        state["updated_at"] = ts
+        if session_id:
+            state["session_bindings"][session_id] = {
+                "backend": backend,
+                "target": target,
+                "cwd": cwd,
+                "updated_at": ts,
+            }
     return state
 
 

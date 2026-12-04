@@ -1,6 +1,6 @@
 # Deep Session & Memory Hydration Reference
 
-Use this reference when attaching to an existing `omp` session — especially a long-running session where `/gemitrans` is invoked for the first time.
+Use this reference when attaching to an existing `omp` or Codex CLI session. Read the Codex sections before choosing a Codex CLI bridge.
 
 ---
 
@@ -73,5 +73,52 @@ Backend priority during `discover`:
 ### Terminal-Specific Caveats
 - **Herdr**: Requires `HERDR_ENV=1` (running inside a Herdr workspace). Uses `herdr agent prompt <target> <text>` and `herdr agent read <target>`. Refuses if agent state is `blocked` unless `--force`.
 - **Tern**: Uses `tern ls --json`, `tern capture <block> --surfaces`, and `tern send <block> paste <text>` + `tern send <block> keys Enter`.
-- **macOS Terminal.app**: Uses `osascript` to discover tabs/processes/TTY. For multi-line specs, copies to clipboard and attempts `Cmd+V` + `Return`; if macOS Accessibility blocks `System Events`, automatically falls back to saving a clean handoff `.md` file and sending a single-line `do script` pointer so multi-line specs never break TUI composers.
+- **macOS Terminal.app**: Uses `osascript` to discover tabs/processes/TTY. For multi-line specs, copies to clipboard and attempts `Cmd+V` + `Return`; when Accessibility blocks paste, it can write a handoff `.md` and send a single-line `do script` pointer to the confirmed tab. Both routes need working Apple Events.
 - **Sandboxed Hosts (e.g., Antigravity CLI)**: Standard terminal sandboxes deny reads under `~/.omp/` / `~/.local/share/cortexkit/` / `~/.claude-mem/` and daemon sockets (`Tern`, `Herdr`). Running `omp_hydrate.py` / `omp_bridge.py` in those hosts requires sandbox bypass permission (`BypassSandbox`) or allowlisting those commands.
+
+---
+
+## 4. Codex CLI Hydration and Ownership
+
+`codex_hydrate.py` is read-only. It resolves a full thread ID, unique ID prefix, exact/matching session name, direct rollout path, or `latest` from `CODEX_HOME` (default `~/.codex`; override with the environment or `--codex-home PATH`). A duplicate match needs user selection. It reads the thread index `state_5.sqlite`, `session_index.jsonl`, active and archived rollouts, linked subthreads and native memories, plus available Magic Context, Claude Mem and project rules. SQLite is opened read-only; permission, WAL and immutable-fallback limits are reported as warnings.
+
+```bash
+python3 "$SKILL_DIR/scripts/codex_hydrate.py" list --cwd "$PWD" --limit 10
+python3 "$SKILL_DIR/scripts/codex_hydrate.py" inspect "<SESSION_OR_PATH>" --cwd "$PWD"
+python3 "$SKILL_DIR/scripts/codex_hydrate.py" inspect "<SESSION_OR_PATH>" --turn-range 10:15 --full-tools --max-chars 0 --json
+```
+
+The report includes origin, model, cwd, archived status and ownership evidence. Only a verified active-store CLI rollout has `resume_eligible: true`. GUI, unknown, archived, external or conflicting records can be inspected, not dispatched to. **Codex Desktop App is not a supported execution, screen-capture or injection target**.
+
+## 5. Codex CLI Terminal Bridge
+
+`codex_bridge.py` uses the shared `bridge_state.py` state file (`GEMITRANS_STATE_FILE`, default `~/.config/gemitrans/state.json`); its `codex_cli` bindings are separated by Codex home and coexist with OMP state. Handoff files use `GEMITRANS_HANDOFFS_DIR` or `~/.local/state/gemitrans/handoffs/`.
+
+```bash
+python3 "$SKILL_DIR/scripts/codex_bridge.py" discover --session-id "<SESSION_ID>" --cwd "$PWD" --json
+# Explicitly probe Herdr from outside HERDR_ENV
+python3 "$SKILL_DIR/scripts/codex_bridge.py" discover --session-id "<SESSION_ID>" --cwd "$PWD" --backend herdr --json
+python3 "$SKILL_DIR/scripts/codex_bridge.py" read-screen --session-id "<SESSION_ID>" --cwd "$PWD" --backend herdr --target "<CONFIRMED_PANE>"
+```
+
+Prefer a live Codex CLI terminal. Neither a cwd match nor a saved binding proves which thread the pane currently shows. Confirm the exact pane in the skill's `发送！` gate and pass `--target` for live reads and sends. Check that the Codex composer is ready, with no draft input or approval dialog. Do not automatically try another backend after an uncertain send.
+
+- **Herdr**: automatic discovery still follows `HERDR_ENV`; `discover --backend herdr` explicitly probes a reachable Herdr outside it. Herdr v0.9.5 inferred the Codex agent during the first real experiment even without its Codex integration hook. For an untracked pane, use the `pane list` and `pane process-info --pane ID` fallback; send using `pane send-text` and `pane send-keys` with Enter, and read using `pane read`. Tracked agents use the agent route, respecting blocked-state checks.
+- **Tern v0.9.43**: discover with `tern ls`, use `tern process` when `ls` reports a shell as the program, capture with `tern capture`, and send with paste + Enter.
+- **Terminal.app**: Live paste requires macOS Apple Events and Accessibility permissions. If paste is unavailable, the bridge can send a one-line pointer to the handoff `.md` file in the confirmed tab, provided Apple Events is authorized. Verification covered offline mock tests and AppleScript compilation; live GUI dispatch was not tested end to end for this release.
+- **`codex-exec-resume`**: by default, `codex exec resume <SESSION_ID> -` requires a free native writer lock and no live pane/process match. Manual `--allow-conflict` or `--force` overrides only a known pane/process match, never a held/unknown native lock, unknown process status, or ineligible thread.
+- **`clipboard`**: optional handoff-file and clipboard route for manual delivery.
+
+## 6. Observed Codex CLI Runtime Boundary
+
+These are observations from Codex CLI **0.171.0**, an isolated `CODEX_HOME` and a loopback provider, not guarantees for every version or environment. Bracketed multiline input of **5799 characters / 7089 bytes** arrived intact in both daemon and `--no-daemon` modes. Herdr and Tern displayed replies to long multiline input in the same open TUI.
+
+| Condition | Native queue and `codex exec resume` observed |
+|---|---|
+| Daemon-backed TUI held the thread | Queue with and without `--resume` returned RC 0, drained, and appeared in the still-open TUI. `exec resume` returned RC 1 with active-writer error `-32600`. |
+| `--no-daemon` TUI held the thread | Queue returned RC 0 but items stayed pending; `--resume` warned that no daemon was running, and no live reply appeared. `exec resume` returned the same active-writer error. |
+| TUI exited after daemon use | The daemon retained the native writer lock. Only after the lock released did `exec resume` return RC 0 with stdout and write to the same rollout. |
+| TUI closed, no daemon | Plain queue persisted pending; `--resume` returned RC 0 with a no-daemon warning. |
+| TUI closed, daemon running | Plain queue persisted until `queue --resume`; then both queued messages ran headlessly without a TUI, and the lock persisted. |
+
+Queue is **not** a selectable bridge backend: an RC 0 can mean enqueued rather than delivered, and live visibility depends on mode. Use a confirmed live pane first; headless execution is not visible in a closed TUI.
