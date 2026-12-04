@@ -6,8 +6,6 @@
 
 **Put Gemini between you and GPT to probe your requirements and translate in both directions.**
 
-**v0.2.0 includes Codex CLI and OMP adapters. Codex Desktop App is not supported**: GUI-origin sessions are available for read-only inspection only; desktop windows are neither captured nor injected.
-
 ---
 
 ## Why This Project Exists: The User, Gemini, and GPT
@@ -57,9 +55,9 @@ To support more terminals, execution engines, and memory backends, the project s
 | Extension Point | Responsibility | Built In (`v0.2.0`) | Where Contributions Are Welcome |
 |---|---|---|---|
 | **Gemini host** | Trigger `/gemitrans` and offer an interactive confirmation dialog | Clients that support `SKILL.md` and slash commands (e.g. Antigravity CLI / App, Gemini CLI, T3 Code) | IDE and desktop app integrations |
-| **Executor hydrator** | Read long-session histories, branches, and subagent records without modifying them | **`omp` (`oh-my-pi`)** JSONL tree and **Codex CLI** rollouts and indexes | `OpenCode`, `Claude Code`, `Pi`, etc. |
-| **Memory / context reader** | Read long-term memory and compacted context | **Magic Context**, **Claude Mem**, **OMP and Codex native memory** | Other memory backends / SQLite databases |
-| **Terminal / UI bridge** | Identify the open UI, safely send instructions, read the screen, and remember preferences | **Herdr**, **Tern**, **macOS Terminal.app**, guarded **OMP / Codex CLI headless resume**, **clipboard fallback** | `iTerm2`, `WezTerm`, `tmux`, `Zellij`, Linux terminals |
+| **Executor hydrator** | Read long-session histories, branches, and subagent records without modifying them | **`omp` (`oh-my-pi`)** JSONL tree and **Codex CLI** thread index & rollouts | `OpenCode`, `Claude Code`, `Pi`, etc. |
+| **Memory / context reader** | Read long-term memory and compacted context | **Magic Context**, **Claude Mem**, **OMP & Codex native memory** | Other memory backends / SQLite databases |
+| **Terminal / UI bridge** | Identify the open UI, safely send instructions, read the screen, and remember preferences | **Herdr**, **Tern**, **macOS Terminal.app**, lock-guarded **OMP / Codex CLI headless resume**, **clipboard fallback** | `iTerm2`, `WezTerm`, `tmux`, `Zellij`, Linux terminals |
 
 To add an adapter for another terminal or executor, follow the existing interfaces under `skills/gemitrans/scripts/` and add offline tests. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -69,7 +67,7 @@ To add an adapter for another terminal or executor, follow the existing interfac
 
 In Gemini clients that support Agent Skills:
 
-* **Command**: Use `/gemitrans` (or `$gemitrans`), optionally followed by `codex` or `omp`, a session ID, ID prefix, name or path, and your request.
+* **Command**: Use `/gemitrans` (or `$gemitrans`), followed by a session ID, ID prefix, name, or path, and your request or pasted output; add `codex`, `omp`, or `--executor codex|omp` to pick an executor explicitly.
 * **Natural language**: Say `GeminiTranslator`, `申请中译中`, `请求中译中`, `gemini 救我`, or `gemini 救救我`.
 
 ```text
@@ -81,22 +79,22 @@ I want to add an idempotency check to the payment callback. Do not change the ex
 申请中译中 019a8c3d
 It just gave me a long explanation of a state machine migration. I couldn't tell what changed or whether it's safe.
 
-# Scenario 3: Attach to a Codex CLI session and prepare a spec
+# Scenario 3: Target a Codex CLI session explicitly
 /gemitrans codex 019a8c3d
 Inspect the existing implementation first, then help me agree on the scope.
 ```
 
-`/gemitrans codex <id>` and `--executor codex|omp` are skill inputs, not flags to Codex or the adapter scripts. Without an explicit executor, the skill infers one from an unambiguous rollout path, name, or ID and asks you to choose only when there are multiple matches.
+You don't need to specify `codex` or `omp` every time—if a rollout path, name, or ID matches uniquely, Gemini infers the right executor automatically and only asks when both match.
 
 ---
 
 ## Current Reference Implementation (OMP, Codex CLI + Multi-Terminal Support)
 
-> `v0.2.0` includes OMP and Codex CLI adapters. Codex Desktop App is excluded from terminal discovery, capture, and dispatch.
+> `v0.2.0` includes built-in **OMP** and **Codex CLI** adapters. Codex support targets the **Codex CLI** terminal workflow only; **Codex Desktop App** windows are not supported or controlled.
 
 ### 1. Deep Hydrators (Read-Only)
 
-**OMP: `omp_hydrate.py`**
+#### OMP: `omp_hydrate.py`
 
 When `/gemitrans` first joins an `omp` session that has been running for a long time, the script gathers the following in one pass:
 * **Session Lease status**: Use `omp session lease --json` to check whether an active TUI owns the session.
@@ -107,13 +105,20 @@ When `/gemitrans` first joins an `omp` session that has been running for a long 
   * **Claude Mem** (`~/.claude-mem/claude-mem.db`, with `http://127.0.0.1:37728` as a fallback): `session_summaries`, `observations`, `user_prompts`
   * **OMP native memory** (`~/.omp/agent/memories*.db`) and workspace rule files (`AGENTS.md` / `GEMINI.md` / `CLAUDE.md`)
 
-**Codex CLI: `codex_hydrate.py`** reads thread indexes, rollouts, archived sessions, subthreads, and native Codex memories from `CODEX_HOME` (default `~/.codex`, overridable with `--codex-home`), plus Magic Context, Claude Mem, and project rules. It reports session origin, model, working directory, writer lock, and local process status. Desktop-origin sessions are read-only.
+#### Codex CLI: `codex_hydrate.py`
+
+Reads Codex CLI sessions from `$CODEX_HOME` (default `~/.codex`, overridable with `--codex-home`) strictly read-only:
+* **Index and rollouts**: Reads `state_5.sqlite`, `session_index.jsonl`, active and archived `rollout-*.jsonl` files, and linked subthreads—reconstructing cwd, model, approval/sandbox policy, reasoning summaries, and tool calls (supporting `--turn-range START:END --full-tools` for long tool outputs).
+* **Ownership and origin**: Checks native writer locks (`thread-writer-locks`) and live CLI processes, while reporting session origin—records created in **Codex Desktop App** can be inspected read-only, never dispatched to.
+* **Memory and context**: Reads native Codex memories (`memories/` and `memories_1.sqlite`), alongside workspace **Magic Context**, **Claude Mem**, and rule files.
 
 ### 2. Multi-Terminal Bridges and Saved Preferences
 
-`omp` holds an OS-level write lock (Session Lease) on active sessions. If the session is already open in the `omp` TUI, running `omp -p --resume` in the background will fork it, and the new messages won't appear in the UI you're looking at.
+For both `omp` and **Codex CLI**, dispatching straight into an open terminal pane is preferred so you can watch the run live without closing and re-entering the session. Preferences and per-session bindings live in `~/.config/gemitrans/state.json` via shared `bridge_state.py`; Codex bindings are kept under a separate `codex_cli` section keyed by `CODEX_HOME`, keeping OMP state untouched.
 
-The OMP bridge prefers a live terminal and remembers backends and session bindings in `~/.config/gemitrans/state.json`. OMP and Codex share `bridge_state.py` and the same state file; Codex bindings are stored under `codex_cli`, separated by `CODEX_HOME`, without clobbering OMP state.
+#### OMP Bridge (`omp_bridge.py`)
+
+`omp` holds an OS-level write lock (Session Lease) on active sessions. If the session is already open in the `omp` TUI, running `omp -p --resume` in the background will fork it, and the new messages won't appear in the UI you're looking at.
 
 | Backend | When It Applies | Screen Reading | Safe Dispatch |
 |---|---|---|---|
@@ -123,13 +128,12 @@ The OMP bridge prefers a live terminal and remembers backends and session bindin
 | **`omp-resume`** | `omp session lease` confirms the session is **not owned** | Read the `.jsonl` file directly | Run `omp -p --resume <id>` (refuse by default if a live TUI owns the lease, to prevent unintended forks) |
 | **`clipboard`** | General-purpose fallback | — | Write a handoff `.md` and copy it to the system clipboard |
 
-**Codex CLI: `codex_bridge.py`** prefers a confirmed live pane in Herdr, Tern, or Terminal.app. By default, `codex-exec-resume` requires a free native writer lock and no matching live pane or process. `--allow-conflict` and `--force` override only a known pane or process match, never the native lock, unknown states, or read-only restrictions. A cwd match does not identify the open thread. Confirm the exact pane and that its composer is ready before passing `--target`. An uncertain send does not trigger an automatic retry.
+#### Codex CLI Bridge (`codex_bridge.py`)
 
-Outside `HERDR_ENV`, use `codex_bridge.py discover --backend herdr` to explicitly discover Herdr. When its integration hook is absent, pane and process inspection can still find Codex CLI. Tern uses paste + Enter. Terminal.app paste requires macOS Apple Events and Accessibility permissions. If paste is unavailable, the bridge can send a one-line handoff-file pointer to the confirmed tab as long as Apple Events is authorized. Clipboard handoff is also available.
-
-**Isolated testing with Codex CLI 0.171.0:** Herdr and Tern displayed replies to long multiline input in the same TUI, and a bracketed paste of 5,799 characters / 7,089 bytes remained intact with and without the daemon. Terminal.app passed offline mock tests and AppleScript compilation checks; live GUI dispatch was not tested end to end for this release.
-
-Native `queue` depends on mode: it executed and appeared in an open daemon-backed TUI, but stayed pending under `--no-daemon`, with a no-daemon warning from `--resume`. With the TUI closed, items stayed pending without a daemon; with a daemon running, `queue --resume` started them headlessly. `codex exec resume` conflicts with an active writer, and the daemon may retain the lock after the TUI exits; wait for release. The bridge does not expose queue as a backend, so enqueueing is not mistaken for delivery. See the [session hydration reference](skills/gemitrans/references/session-hydration.md) for the full observations.
+* **Live terminal panes (primary)**: Works with **Herdr**, **Tern**, and **macOS Terminal.app**. Even outside `HERDR_ENV`, pass `--backend herdr` to discover a running Herdr instance explicitly; when Herdr's Codex integration hook is absent, panes are still identified via process info and working directory (confirm the exact `--target` when multiple sessions share a directory).
+  * `Terminal.app` passed offline mocked tests and AppleScript compilation checks, though live GUI delivery wasn't run end-to-end on this release; on macOS it requires Apple Events (for single-line handoff pointers) and Accessibility permissions (for direct paste).
+* **Why `codex queue` is omitted**: Isolated tests on **Codex CLI 0.171.0** showed that `codex queue` depends heavily on background daemon state—under `--no-daemon` or with the TUI closed, it can exit `0` while leaving items pending and unexecuted—so the bridge excludes it to avoid mistaking enqueueing for delivery.
+* **Headless resume (`codex-exec-resume`) & fallback**: Headless `codex exec resume` runs only when both native writer locks and matching CLI processes are free, refusing whenever an active writer could conflict; **`clipboard`** handoff `.md` files remain available anytime. Full runtime observations live in [session-hydration.md](skills/gemitrans/references/session-hydration.md).
 
 ---
 
@@ -156,7 +160,7 @@ Common installation options:
 ./scripts/install.sh --force
 ```
 
-`--also-codex` only installs this skill into Codex as a **host**. It is not required to dispatch to an installed Codex CLI from another host.
+> If you drive Codex CLI from Antigravity, Gemini CLI, or another Gemini host, plain `./scripts/install.sh` is all you need. `--also-codex` is only for installing this skill inside Codex itself as a host.
 
 You can also load the project directly as a plugin for debugging:
 
@@ -191,7 +195,7 @@ python3 skills/gemitrans/scripts/omp_bridge.py discover --cwd "$PWD" --json
 python3 skills/gemitrans/scripts/codex_hydrate.py list --cwd "$PWD"
 python3 skills/gemitrans/scripts/codex_hydrate.py inspect "<SESSION_ID>" --cwd "$PWD"
 
-# Inspect Codex CLI targets; add --backend herdr outside HERDR_ENV if needed
+# Inspect Codex CLI targets (add --backend herdr if calling outside HERDR_ENV)
 python3 skills/gemitrans/scripts/codex_bridge.py discover --cwd "$PWD" --json
 ```
 

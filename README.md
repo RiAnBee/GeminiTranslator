@@ -6,8 +6,6 @@
 
 **把 Gemini 放在你和 GPT 之间，担任需求审讯官与双向翻译官。**
 
-**v0.2.0 已内置 Codex CLI 和 OMP 支持。Codex Desktop App 不受支持**：GUI 来源会话仅供只读检查，不会捕获桌面窗口或向其注入内容。
-
 ---
 
 ## 为什么做这件事：用户 · Gemini · GPT 的三角关系
@@ -57,9 +55,9 @@ flowchart LR
 | 扩展面 | 职责 | 当前已内置（`v0.2.0`） | 欢迎共建的适配方向 |
 |---|---|---|---|
 | **前端 Gemini 宿主** | 触发 `/gemitrans`、提供交互式确认框 | 兼容 `SKILL.md` 与斜杠命令的客户端（如 Antigravity CLI / App、Gemini CLI、T3 Code 等） | 更多桌面端 / IDE 插件原生触发与弹窗封装 |
-| **执行端水合器** | 只读解析长会话历史、分支与子代理记录 | **`omp` (`oh-my-pi`)** JSONL 树、**Codex CLI** rollout 与索引 | `OpenCode`、`Claude Code`、`Pi` 等 |
-| **记忆 / 上下文读取** | 补充读取长期记忆与历史压缩片段 | **Magic Context**、**Claude Mem**、**OMP 和 Codex 原生记忆** | 其他本地 SQLite / MCP 记忆库 |
-| **终端 / UI 投递桥** | 识别打开中的界面、安全投递、抓屏与记忆偏好 | **Herdr**、**Tern**、**macOS Terminal.app**、安全条件下的 **OMP / Codex CLI headless resume**、**剪贴板兜底** | `iTerm2`、`WezTerm`、`tmux`、`Zellij`、Linux 终端等 |
+| **执行端水合器** | 只读解析长会话历史、分支与子代理记录 | **`omp` (`oh-my-pi`)** JSONL 树、**Codex CLI** 会话索引与 rollout 记录 | `OpenCode`、`Claude Code`、`Pi` 等 |
+| **记忆 / 上下文读取** | 补充读取长期记忆与历史压缩片段 | **Magic Context**、**Claude Mem**、**OMP / Codex 原生记忆** | 其他本地 SQLite / MCP 记忆库 |
+| **终端 / UI 投递桥** | 识别打开中的界面、安全投递、抓屏与记忆偏好 | **Herdr**、**Tern**、**macOS Terminal.app**、加锁保护的 **OMP / Codex CLI 无头恢复**、**剪贴板兜底** | `iTerm2`、`WezTerm`、`tmux`、`Zellij`、Linux 终端等 |
 
 如果你或朋友想新增某个终端或代理工具的适配，只需参照 `skills/gemitrans/scripts/` 的现有适配器接口补上对应模块与离线测试即可（详见 [CONTRIBUTING.md](CONTRIBUTING.md)）。
 
@@ -69,7 +67,7 @@ flowchart LR
 
 在支持 Agent Skills 的 Gemini 客户端中：
 
-* **命令触发**：输入 `/gemitrans`（或 `$gemitrans`），后面可跟 `codex`、`omp`、目标会话 ID / 前缀 / 名称 / 路径，以及你的需求或想翻译的输出。
+* **命令触发**：输入 `/gemitrans`（或 `$gemitrans`），后面可跟目标会话 ID / 前缀 / 名称 / 路径，以及你的需求或想翻译的输出；如需显式指定执行端，加上 `codex`、`omp` 或 `--executor codex|omp` 即可。
 * **自然语言触发**：直接说 `GeminiTranslator`、`申请中译中`、`请求中译中`、`gemini 救我` 或 `gemini 救救我`。
 
 ```text
@@ -81,22 +79,22 @@ flowchart LR
 申请中译中 019a8c3d
 它刚才改完后写了一大堆状态机迁移说明，我没看懂到底改了啥、安不安全。
 
-# 场景 3：指定 Codex CLI 会话，让 Gemini 读取现场并准备规格
+# 场景 3：显式指定 Codex CLI 会话，让 Gemini 读取现场并准备规格
 /gemitrans codex 019a8c3d
 先检查现有实现，再和我对齐要改的范围。
 ```
 
-`/gemitrans codex <id>` 与 `--executor codex|omp` 是 skill 的输入，不是传给 Codex 或适配器脚本的参数。未指定执行端时，skill 根据可唯一识别的 rollout 路径、名称或 ID 推断；有多个匹配时才请你选择。
+平时不用特意写明 `codex` 或 `omp`——只要路径、ID 或名称能唯一对应，Gemini 会自动判断；只有两边的历史记录刚好撞前缀或重名时，才会请你挑一下。
 
 ---
 
 ## 当前参考实现细节（OMP、Codex CLI + 多终端适配）
 
-> `v0.2.0` 内置 OMP 和 Codex CLI 两套执行端适配器；Codex Desktop App 不参与终端发现、抓屏或投递。
+> `v0.2.0` 已内置 **OMP** 与 **Codex CLI** 两套执行端适配器。其中 Codex 适配仅针对命令行里的 **Codex CLI**，不支持也不接管桌面版 Codex App 窗口。
 
 ### 1. 深度水合器（只读）
 
-**OMP：`omp_hydrate.py`**
+#### OMP：`omp_hydrate.py`
 
 针对“已经跑过很长时间的 `omp` session 中途首次接入 `gemitrans`”场景，脚本会一次性读取并汇总：
 * **Session Lease 状态**：通过 `omp session lease --json` 判断当前会话是否被活 TUI 占用。
@@ -107,13 +105,20 @@ flowchart LR
   * **Claude Mem**（`~/.claude-mem/claude-mem.db` 及 `http://127.0.0.1:37728` 回退）：`session_summaries`、`observations`、`user_prompts`
   * **OMP 原生记忆库**（`~/.omp/agent/memories*.db`）与工作区规则文件（`AGENTS.md` / `GEMINI.md` / `CLAUDE.md`）
 
-**Codex CLI：`codex_hydrate.py`** 从 `CODEX_HOME`（默认 `~/.codex`，可用 `--codex-home` 覆盖）读取线程索引、rollout、归档会话、子线程与 Codex 原生记忆，并补充 Magic Context、Claude Mem 和项目规则。它展示会话来源、模型与工作目录，并检查写锁和本机进程；Codex Desktop 来源仅作只读检查。
+#### Codex CLI：`codex_hydrate.py`
+
+从 `$CODEX_HOME`（默认 `~/.codex`，可用 `--codex-home` 覆盖）只读解析 Codex CLI 会话：
+* **索引与 Rollout 历史**：读取 `state_5.sqlite` 线程索引、`session_index.jsonl` 名称、活跃与归档的 `rollout-*.jsonl` 及关联子线程，还原工作目录、模型、审批与沙箱策略、每轮推理摘要与工具调用（同样支持 `--turn-range START:END --full-tools` 回溯超长工具输出）。
+* **写锁与来源识别**：检查原生写锁（`thread-writer-locks`）和活跃 CLI 进程状态，同时标出会话来源——桌面端 Codex App 留下的历史可以只读查阅，但不会作为可投递的执行会话。
+* **记忆与上下文库**：读取 Codex 原生记忆（`memories/` 与 `memories_1.sqlite`），并按工作区一并读取 **Magic Context**、**Claude Mem** 及项目规则文件。
 
 ### 2. 多终端桥接与动态记忆
 
-`omp` 对活跃会话持有 OS 级写锁（Session Lease）：如果你正开着 `omp` 界面，直接从后台跑 `omp -p --resume` 会触发分叉（fork 出新会话），你眼前的界面也看不到新消息。
+无论是 `omp` 还是 **Codex CLI**，只要终端窗口正开着，优先都直接往活窗格里投递——发完不用退出重进，就能在原界面实时看到运行场面。桥接脚本会把最近使用的后端与会话绑定存在 `~/.config/gemitrans/state.json`（通过 `bridge_state.py` 统一管理，Codex 的绑定按 `CODEX_HOME` 存放在独立的 `codex_cli` 分区，不会覆盖你原有的 OMP 偏好）。
 
-OMP 桥接优先通过活终端投递，并在 `~/.config/gemitrans/state.json` 动态记住后端与会话窗格。`bridge_state.py` 由 OMP 和 Codex 共用同一状态文件；Codex 绑定放在按 `CODEX_HOME` 区分的 `codex_cli` 部分，不覆盖 OMP 状态。
+#### OMP 桥接（`omp_bridge.py`）
+
+`omp` 对活跃会话持有 OS 级写锁（Session Lease）：如果后台强行跑 `omp -p --resume`，会触发分叉（fork 出新会话），当前窗口也看不到新消息。
 
 | 后端 | 触发条件 / 适用场景 | 抓屏读取 | 安全投递方式 |
 |---|---|---|---|
@@ -123,13 +128,12 @@ OMP 桥接优先通过活终端投递，并在 `~/.config/gemitrans/state.json` 
 | **`omp-resume`** | `omp session lease` 确认当前**未被占用** | 直接读 `.jsonl` | 执行 `omp -p --resume <id>`（若已被活 TUI 占用则默认拒绝，防止误分叉） |
 | **`clipboard`** | 跨环境通用兜底 | — | 写入手递 `.md` 文件并复制到系统剪贴板 |
 
-**Codex CLI：`codex_bridge.py`** 优先使用已确认的 Herdr、Tern 或 Terminal.app 窗格。`codex-exec-resume` 默认要求原生写锁空闲，且没有匹配的活跃窗格或进程；`--allow-conflict` / `--force` 只能放行已知的窗格或进程匹配，不能绕过原生写锁、未知状态或只读限制。工作目录相同不能证明窗格里打开的是哪个线程。发送前确认确切窗格和输入框状态，再通过 `--target` 指定窗格。结果不确定时不自动重发。
+#### Codex CLI 桥接（`codex_bridge.py`）
 
-Herdr 在 `HERDR_ENV` 外可通过 `codex_bridge.py discover --backend herdr` 显式发现；未安装集成 hook 时也会检查窗格和进程。Tern 使用 paste + Enter。Terminal.app 粘贴需要 macOS 的 Apple Events 和辅助功能权限；无法粘贴时，只要已授权 Apple Events，仍可向已确认的标签页发送交接文件的单行提示。也可通过剪贴板手动交接。
-
-**Codex CLI 0.171.0 的隔离环境实测**：Herdr 和 Tern 的长多行输入能在原 TUI 中看到回复；daemon 与 `--no-daemon` 模式下，5799 字符 / 7089 字节的括号粘贴均完整。Terminal.app 通过了离线模拟测试和 AppleScript 编译检查，本次发布未做端到端界面投递测试。
-
-原生 `queue` 随模式变化：daemon 持有的打开 TUI 中队列可执行并显示，`--no-daemon` 下则停留待处理且 `--resume` 警告没有 daemon；关闭 TUI 后，无 daemon 的队列仍待处理，有 daemon 时需 `queue --resume` 才会在后台执行。`codex exec resume` 遇到写入者返回冲突，TUI 退出后 daemon 仍可能持锁，须等锁释放才能执行。桥接器不把 queue 设为可选后端，避免把入队当成已送达。完整条件见[会话水合参考](skills/gemitrans/references/session-hydration.md)。
+* **活终端实时投递（首选）**：支持 **Herdr**、**Tern** 与 **macOS Terminal.app**。即使在 Herdr 外部运行，也能加 `--backend herdr` 显式探测；没有安装 Herdr 的 Codex hook 时，依然能通过窗格进程和工作目录认出候选窗格（同一目录开着多个终端时，需要确认好具体目标 `--target`）。
+  * `Terminal.app` 目前只跑过离线模拟与 AppleScript 编译检查，尚未在真机桌面做端到端实投；真机使用需要 macOS 授予 Apple Events（发送交接文件指针）与辅助功能（直接粘贴）权限。
+* **为什么不走 `codex queue`**：基于本机 **Codex CLI 0.171.0** 的隔离实测，`codex queue` 高度依赖后台 `daemon` 状态——在 `--no-daemon` 或界面已关闭的情况下命令照样返回 `0`，消息却一直悬在队列里不跑，容易把“入队”误判成“已送达”，因此未纳入默认投递后端。
+* **无头恢复（`codex-exec-resume`）与兜底**：只有确认原生写锁与活跃进程都空闲时，才允许在后台走 `codex exec resume`（存在活跃写入者会直接拒绝，不与前台 TUI 撞车）；其余情况均可用 **`clipboard`** 写出 `.md` 手递文件并复制。更完整的实测边界见 [session-hydration.md](skills/gemitrans/references/session-hydration.md)。
 
 ---
 
@@ -156,7 +160,7 @@ cd GeminiTranslator
 ./scripts/install.sh --force
 ```
 
-`--also-codex` 仅将本 skill 安装到 Codex 作为**宿主**使用；从其他宿主向已安装的 Codex CLI 投递不需要此选项。
+> 平时从 Antigravity、Gemini CLI 等客户端驱动 Codex CLI 时，直接运行 `./scripts/install.sh` 即可；`--also-codex` 只用于把本 skill 安装到 Codex 自身来触发 `/gemitrans`。
 
 也可直接以插件目录方式调试：
 
@@ -168,7 +172,7 @@ omp --plugin-dir ./GeminiTranslator
 
 ## 本地测试与调试
 
-项目内置基于临时合成 fixture 与 mock CLI 的纯离线测试，不读取或修改真实用户会话、状态和数据库。完整检查：
+项目自带基于临时目录与 mock CLI 的纯离线测试，不会读取或修改真实用户会话、状态文件和数据库。跑一遍完整校验：
 
 ```bash
 python3 -m py_compile skills/gemitrans/scripts/*.py tests/*.py
@@ -191,7 +195,7 @@ python3 skills/gemitrans/scripts/omp_bridge.py discover --cwd "$PWD" --json
 python3 skills/gemitrans/scripts/codex_hydrate.py list --cwd "$PWD"
 python3 skills/gemitrans/scripts/codex_hydrate.py inspect "<SESSION_ID>" --cwd "$PWD"
 
-# 检查 Codex CLI 投递候选；HERDR_ENV 外可额外加 --backend herdr
+# 查看 Codex CLI 投递候选（如从 Herdr 外部调用，可追加 --backend herdr）
 python3 skills/gemitrans/scripts/codex_bridge.py discover --cwd "$PWD" --json
 ```
 
