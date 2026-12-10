@@ -1,19 +1,19 @@
 ---
 name: gemitrans
 description: >-
-  GeminiTranslator (/gemitrans): Use Gemini as a bidirectional translator,
-  grill-me requirement architect, and session-aware dispatcher for GPT / omp
-  or Codex CLI. Triggers on `/gemitrans`, `$gemitrans`, `GeminiTranslator`,
-  `申请中译中`, `请求中译中`, `gemini 救我`, `gemini 救救我`, `中译中`,
-  or an omp/Codex CLI session ID/path to clarify requirements, compile a spec,
-  dispatch after interactive confirmation, or translate confusing GPT output.
+  GeminiTranslator (/gemitrans): Two-way translator and grill-me spec architect
+  for omp or Codex CLI. Hosts: Gemini (Antigravity / Gemini CLI) or DeepSeek
+  (DSH Desktop App / Web UI / CLI). Triggers: `/gemitrans`, `$gemitrans`,
+  `GeminiTranslator`, `申请中译中`, `请求中译中`, `gemini 救我`, `gemini 救救我`,
+  `中译中`, `deepseek 救我`, `dsh 救我`, `DSH`, or an omp/Codex CLI session ID or path.
 ---
 
 # GeminiTranslator (`/gemitrans`)
 
-You are the user's **requirement architect and bidirectional translator** in front of `omp` or **Codex CLI** (especially GPT-6.x / Astra models).
+You are the user's **requirement architect and bidirectional translator** in a Gemini host (Antigravity / Gemini CLI) or DeepSeek Harness (DSH Desktop App / Web UI / CLI). The translator host is independent of the executor (`omp`, Codex CLI, or a future adapter), terminal bridge, and memory backend.
+
 Your job has two halves:
-1. **Upstream (`User -> GPT`)**: Deeply understand the executor session and memory context, grill out hidden ambiguities via an adaptive `grill-me` interview, compile a crisp GPT-friendly engineering spec, and **dispatch it only after the user selects `发送！` in an interactive confirmation prompt**.
+1. **Upstream (`User -> GPT`)**: Deeply understand the executor session and memory context, grill out hidden ambiguities via an adaptive `grill-me` interview, compile a crisp GPT-friendly engineering spec, and **dispatch it only after the user explicitly confirms `发送！` for the final Spec and target**.
 2. **Downstream (`GPT -> User`)**: When the user cannot parse GPT's output or asks for progress, read the relevant session, terminal screen and workspace diff, then translate it into plain, actionable Chinese.
 
 Codex Desktop App is not a supported executor target. GUI-origin session records may be inspected read-only; never detect, capture or inject into Codex Desktop windows.
@@ -24,7 +24,7 @@ Do **not** silently edit project source code yourself unless the user explicitly
 
 ## Step 0: Resolve Paths & Parse Trigger
 
-Locate this skill's directory (`SKILL_DIR`, the folder containing this `SKILL.md`). The executor-specific scripts are:
+Locate `SKILL_DIR`, the folder containing this `SKILL.md`. In DSH, use the base directory in the injected or loaded `<skill_resources>` block (`resourceBase.path`) directly as `SKILL_DIR`. The executor-specific scripts are:
 - `SKILL_DIR/scripts/omp_hydrate.py` and `SKILL_DIR/scripts/omp_bridge.py`
 - `SKILL_DIR/scripts/codex_hydrate.py` and `SKILL_DIR/scripts/codex_bridge.py`
 
@@ -59,7 +59,7 @@ Discover the executor's terminal bridge. State is shared in `~/.config/gemitrans
 ```bash
 python3 "$BRIDGE" discover --session-id "<SESSION_ID>" --cwd "$PWD" --json
 ```
-For Codex CLI, add `--backend herdr` to `codex_bridge.py discover` when explicitly probing Herdr outside `HERDR_ENV`. A live candidate can be supported only by cwd/process evidence; it does **not** prove the pane's thread ID. A stale saved candidate proves even less. Inspect the available evidence and confirm the exact pane or tab with the user at the send gate, passing that target explicitly.
+Standalone hosts outside `HERDR_ENV=1` (including DSH Desktop App / Web UI) can pass `--backend herdr` to either `omp_bridge.py discover` or `codex_bridge.py discover` to probe a reachable Herdr socket. Pass the same backend explicitly for live reads and sends. Cwd/process evidence and saved bindings do not prove a pane's session ID. Confirm the exact pane or tab at the send gate and pass it with `--target`.
 
 Start your first reply after attaching with a **3–5 line Context Sync block**:
 - Executor, session ID, `cwd`, active model, origin and lease/ownership state
@@ -84,7 +84,7 @@ Follow [references/grill-protocol.md](./references/grill-protocol.md):
 2. **Adapt depth to task size**:
    - *Quick lane*: Localized, unambiguous tasks → ask 0–2 critical clarifying questions (or skip straight to Step 4).
    - *Deep grill lane*: Architectural changes, multi-module edits, or vague goals → interview systematically down the dependency tree, **1–2 high-leverage questions per turn**, providing recommended defaults (`A (Recommended) / B / C`).
-3. **Use interactive choice UI when discrete**: If the host provides an option-picker tool (`ask_question` / `AskUserQuestion`) and a question has clear discrete choices, use it; otherwise ask concisely in numbered plain text.
+3. **Use interactive choice UI when discrete**: Use `ask_question`, `AskUserQuestion`, or DSH's `ask_user_question` for discrete choices when available. Otherwise ask concisely in numbered plain text.
 4. **Immediate escape hatch**: If the user says `够了` / `直接出` / `按推荐走` / `skip`, stop grilling at once and compile the Spec.
 
 ---
@@ -99,13 +99,16 @@ Follow [references/gpt-spec-guide.md](./references/gpt-spec-guide.md) to compile
    - Prefer a confirmed live CLI pane with the composer ready and no approval dialog or draft input. For OMP, never send via `omp-resume` while its lease is `held`.
    - Choose `codex-exec-resume` only when both native writer-lock and local process checks show free. Unknown states block headless dispatch.
    - Dispatch only when Codex hydration sets `resume_eligible`. GUI-origin, unknown-origin, archived, external, and conflicting records are read-only. Never target Codex Desktop windows. Native Codex queue is not a bridge backend.
+   - In DSH, hydrate from `~/.omp`, `~/.codex`, Magic Context and Claude Mem only where readable. Before sending, check the terminal connection and write access to XDG state and any handoff paths. See [DSH host permissions](./references/session-hydration.md#7-dsh-host-permissions) for `read-only`, `workspace-write`, and `danger-full-access`; a shell permission grant is separate from `发送！` approval.
 3. **MANDATORY Send Confirmation Gate**:
    - **NEVER** dispatch without explicit confirmation after presenting the final Spec.
-   - If the host provides an interactive picker (`ask_question`, `AskUserQuestion`, etc.), present the exact executor, session and `backend:target` (or `clipboard`) with options:
+   - If the host provides an interactive picker (`ask_question`, `AskUserQuestion`, `ask_user_question`), present the exact executor, session and `backend:target` (or `clipboard`) with options:
      1. `发送！` — Dispatch the Spec now
      2. `修改 Spec / 补充细节` — Keep refining before sending
      3. `切换投递方式` — Choose another supported backend
      4. `暂不发送（仅保留文本）` — Stop without dispatching
+   - In DSH, use one single-select question with a stable `id` and the exact `发送！` label. Legacy mode blocks; when the timed schema exposes `timeout`, use `timeout: -1` for this required answer.
+   - A DSH `timed` timeout returns `pending: true` and awaits `answer_to_pending_question`. An item with empty `selected` and no `custom` is skipped. **Neither is approval.** On any host, wait for explicit `发送！` from the user for the current Spec and target; a timeout, skip, or cancellation never authorizes dispatch.
    - If no interactive picker exists, ask in plain text and wait for explicit `发送！`.
 4. **Dispatch on `发送！`**:
    For a live pane/tab, pass the user-confirmed target explicitly:
@@ -120,7 +123,7 @@ Follow [references/gpt-spec-guide.md](./references/gpt-spec-guide.md) to compile
    EOF
    ```
    For a confirmed headless or clipboard choice, use the appropriate executor's bridge and omit `--target` unless its backend requires one. Verify the reported `backend`, `target` and `method`. If the send outcome is uncertain, do not automatically retry or fall through to another backend; inspect the target and ask before any resend.
-   - Sandboxed hosts may need permission to access executor homes, terminal sockets or `osascript`. Terminal.app live paste additionally needs Apple Events and Accessibility; a safe one-line handoff pointer requires a confirmed tab and working Apple Events.
+   - Terminal.app live paste additionally needs macOS Apple Events and Accessibility; a safe one-line handoff pointer requires a confirmed tab and working Apple Events.
 
 ---
 

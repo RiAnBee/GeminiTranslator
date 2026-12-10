@@ -4,7 +4,7 @@ GPT-6.x models (including GPT-6.2 Astra) have a high reasoning ceiling but respo
 
 ---
 
-## 1. Upstream Spec Template (Gemini -> GPT / `omp`)
+## 1. Upstream Spec Template (Translator Host → Executor)
 
 Adapt length to the task (omit unused sections for tiny fixes, keep every relevant constraint explicit):
 
@@ -39,7 +39,7 @@ End your response with 3 concise bullets:
 ### Style Rules for Upstream Specs
 - **Imperative and falsifiable**: Replace `"make it clean and fast"` with `"extract helper X; keep p95 < Y or zero extra queries"`.
 - **Pin negative boundaries**: GPT-6.x loves unrequested abstraction or reformatting surrounding code. Explicitly state what NOT to refactor.
-- **Carry context forward**: If the `omp` session already tried Approach A and failed (observed during hydration), explicitly state `"Approach A already failed because X; do not retry A."`
+- **Carry context forward**: If the executor already tried Approach A and failed (observed during hydration), explicitly state `"Approach A already failed because X; do not retry A."`
 - **Language**: Write the Spec in clear technical English or crisp Chinese matching the codebase/session language (English specs with exact identifiers/paths often reduce ambiguity on code-heavy GPT-6.x tasks, while preserving Chinese domain terms literally in quotes).
 
 ---

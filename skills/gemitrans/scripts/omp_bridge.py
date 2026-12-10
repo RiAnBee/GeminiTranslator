@@ -3,7 +3,7 @@
 
 Supports dispatching compiled specs to, and capturing live output from, an
 open or resumable oh-my-pi (omp) session across:
-  - herdr        (Herdr terminal workspace manager; active when HERDR_ENV=1)
+  - herdr        (Herdr terminal workspace manager; auto-probed when HERDR_ENV=1)
   - tern         (Tern neoterminal via `tern ls/send/capture`)
   - terminal-app (macOS Terminal.app via osascript, with clipboard+handoff fallback)
   - omp-resume   (`omp -p --resume <id>`, strictly gated by `omp session lease`)
@@ -31,6 +31,7 @@ from bridge_state import get_handoffs_dir, get_state_file, load_state, now_iso, 
 
 
 SUPPORTED_BACKENDS = ("herdr", "tern", "terminal-app", "omp-resume", "clipboard")
+HERDR_PANE_ID = r"w[0-9A-Za-z]+:p[0-9A-Za-z]+"
 
 
 def record_binding(
@@ -121,12 +122,11 @@ def copy_to_clipboard(text: str) -> Tuple[bool, str]:
 # Herdr adapter
 # ---------------------------------------------------------------------------
 
-def probe_herdr(cwd: Optional[str] = None) -> Dict[str, Any]:
+def probe_herdr(cwd: Optional[str] = None, explicit: bool = False) -> Dict[str, Any]:
     herdr_bin = resolve_bin("herdr", [str(Path.home() / ".local" / "bin" / "herdr")])
-    in_herdr = os.environ.get("HERDR_ENV") == "1"
     if not herdr_bin:
         return {"backend": "herdr", "available": False, "reason": "herdr binary not found"}
-    if not in_herdr:
+    if not explicit and os.environ.get("HERDR_ENV") != "1":
         return {
             "backend": "herdr",
             "available": False,
@@ -218,8 +218,8 @@ def parse_herdr_candidates(agent_out: str, pane_out: str, cwd: Optional[str] = N
             line_s = line.strip()
             if not line_s or line_s.startswith(("---", "===", "ID", "PANE", "NAME")):
                 continue
-            pane_m = re.search(r"\b(w\d+:p\d+)\b", line_s)
-            pane_id = pane_m.group(1) if pane_m else ""
+            pane_m = re.search(rf"\b{HERDR_PANE_ID}\b", line_s)
+            pane_id = pane_m.group() if pane_m else ""
             tokens = line_s.split()
             target = pane_id or (tokens[0] if tokens else "")
             if not target:
@@ -278,7 +278,7 @@ def herdr_send(
         return {"ok": True, "backend": "herdr", "target": target, "method": "agent prompt", "stdout": out.strip()}
 
     # If target is a raw pane without agent tracking, advise or fallback only if --force
-    if force and re.match(r"^w\d+:p\d+$", target):
+    if force and re.fullmatch(HERDR_PANE_ID, target):
         rc_t, _, err_t = run_cmd([herdr_bin, "pane", "send-text", target, text], timeout=8)
         if rc_t == 0:
             rc_k, _, err_k = run_cmd([herdr_bin, "pane", "send-keys", target, "Enter"], timeout=5)
@@ -648,10 +648,16 @@ def omp_resume_send(omp_bin: str, session_id: str, text: str, cwd: Optional[str]
 # Discovery & Ranking
 # ---------------------------------------------------------------------------
 
-def discover_all(session_id: Optional[str] = None, cwd: Optional[str] = None) -> Dict[str, Any]:
+def discover_all(
+    session_id: Optional[str] = None,
+    cwd: Optional[str] = None,
+    *,
+    explicit_backend: Optional[str] = None,
+    prefer_explicit: bool = False,
+) -> Dict[str, Any]:
     state = load_state()
     probes = {
-        "herdr": probe_herdr(cwd=cwd),
+        "herdr": probe_herdr(cwd=cwd, explicit=explicit_backend == "herdr"),
         "tern": probe_tern(cwd=cwd),
         "terminal-app": probe_terminal_app(),
         "omp-resume": probe_omp_resume(session_id=session_id),
@@ -661,18 +667,12 @@ def discover_all(session_id: Optional[str] = None, cwd: Optional[str] = None) ->
     binding = state.get("session_bindings", {}).get(session_id or "") if session_id else None
     last_backend = state.get("last_backend")
 
+    # An explicit discovery request can prefer a backend without changing read/send target selection.
+    preferred_backend = explicit_backend if prefer_explicit else None
+    bound_backend = binding.get("backend") if isinstance(binding, dict) else None
     ranked: List[str] = []
-    # 1. Explicit per-session remembered backend if still available
-    if isinstance(binding, dict) and binding.get("backend") in probes:
-        b = binding["backend"]
-        if probes[b].get("available"):
-            ranked.append(b)
-    # 2. Global last-used backend (dynamic memory across runs)
-    if last_backend in probes and last_backend not in ranked and probes[last_backend].get("available"):
-        ranked.append(last_backend)
-    # 3. Live environment preference fallback
-    for b in ("herdr", "tern", "terminal-app", "omp-resume", "clipboard"):
-        if b not in ranked and probes[b].get("available"):
+    for b in (preferred_backend, bound_backend, last_backend, *SUPPORTED_BACKENDS):
+        if b in probes and b not in ranked and probes[b].get("available"):
             ranked.append(b)
 
     recommended_backend = ranked[0] if ranked else "clipboard"
@@ -741,6 +741,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_disc = sub.add_parser("discover", help="Discover active terminals/backends and show remembered default")
     p_disc.add_argument("--session-id", default="", help="Optional omp session ID")
     p_disc.add_argument("--cwd", default="", help="Optional working directory hint")
+    p_disc.add_argument("--backend", choices=SUPPORTED_BACKENDS, help="Prefer a backend (explicit Herdr also probes outside HERDR_ENV=1)")
     p_disc.add_argument("--json", action="store_true", help="Output JSON")
 
     p_state = sub.add_parser("state", help="Inspect or update remembered backend state")
@@ -788,7 +789,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     if args.cmd == "discover":
-        info = discover_all(session_id=args.session_id or None, cwd=args.cwd or None)
+        info = discover_all(
+            session_id=args.session_id or None,
+            cwd=args.cwd or None,
+            explicit_backend=args.backend,
+            prefer_explicit=True,
+        )
         if args.json:
             print(json.dumps(info, ensure_ascii=False, indent=2))
         else:
@@ -803,7 +809,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     if args.cmd == "read-screen":
-        info = discover_all(session_id=args.session_id or None)
+        info = discover_all(session_id=args.session_id or None, explicit_backend=args.backend)
         backend = args.backend or info["recommended_backend"]
         if backend not in ("herdr", "tern", "terminal-app"):
             for alt in ("herdr", "tern", "terminal-app"):
@@ -845,7 +851,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print("ERROR: Spec text is empty.", file=sys.stderr)
             return 2
 
-        info = discover_all(session_id=args.session_id or None, cwd=args.cwd or None)
+        info = discover_all(session_id=args.session_id or None, cwd=args.cwd or None, explicit_backend=args.backend)
         backend = args.backend or info["recommended_backend"]
         probe = info["probes"].get(backend, {})
         if not probe.get("available") and not (backend == "omp-resume" and args.allow_fork and probe.get("binary")):

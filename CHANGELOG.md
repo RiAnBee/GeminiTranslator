@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 (2026-12-10)
+
+- Added DeepSeek Harness (DSH Desktop App, Web UI, and CLI) as a translator host for `/gemitrans`. The send gate requires an explicit `发送！`; timed-out and skipped answers cannot approve dispatch.
+- Added `--also-dsh` for installing the skill payload into DSH's user skill directory. The default shared install is unchanged.
+- Enabled explicit Herdr discovery, screen reading, and dispatch for OMP from standalone hosts, without changing automatic detection. Both bridges now accept alphanumeric Herdr pane IDs such as `wC:p1`.
+- Verified DSH compatibility offline against the [pinned upstream contract](CONTRIBUTING.md#deepseek-harness-host-contract) and added installer and bridge regression tests.
+
 ## 0.2.0 (2026-12-04)
 
 - Added read-only Codex CLI session and memory hydration, including rollout/name/ID resolution and origin and ownership reporting. GUI-origin records are inspectable only; Codex Desktop App is not a supported dispatch or screen-capture target.

@@ -22,6 +22,7 @@ Options:
   --also-claude     Also install into ~/.claude/skills
   --also-codex      Also install into ~/.codex/skills
   --also-gemini     Also install into ~/.gemini/config/skills
+  --also-dsh        Also install into $DSH_HOME/skills (default: ~/.dsh/skills)
   --force           Replace an existing gemitrans directory or symlink
   -h, --help        Show this help
 EOF
@@ -45,6 +46,7 @@ while [[ $# -gt 0 ]]; do
     --also-claude) TARGETS+=("${HOME}/.claude/skills"); shift ;;
     --also-codex) TARGETS+=("${HOME}/.codex/skills"); shift ;;
     --also-gemini) TARGETS+=("${HOME}/.gemini/config/skills"); shift ;;
+    --also-dsh) TARGETS+=("${DSH_HOME:-${HOME}/.dsh}/skills"); shift ;;
     --force) FORCE=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage; exit 2 ;;

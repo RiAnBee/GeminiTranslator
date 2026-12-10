@@ -7,7 +7,7 @@ This protocol prevents two opposite failure modes:
 ## 1. Pre-Question Homework (Mandatory)
 
 Before asking the user ANY question:
-1. Read the hydrated `omp` session transcript, `compactions`, `context_notes`, Magic Context, and Claude Mem entries.
+1. Read the hydrated executor transcript and matching compaction summaries, notes, Magic Context, and Claude Mem entries.
 2. Check the current workspace (`git status`, `git diff`, relevant files via search/read).
 3. Eliminate every question whose answer is already determined by existing code, prior turns, or project `AGENTS.md` rules.
 
@@ -25,7 +25,7 @@ Before asking the user ANY question:
 2. **One to two sharp questions per turn**: Never dump a 10-item questionnaire wall.
 3. **Provide recommended defaults**: Every question should include a crisp default recommendation so the user can answer effortlessly (`1a, 2 按默认` or `都按推荐`).
 4. **Use interactive choice UI wisely**:
-   - When the host harness exposes `ask_question` / `AskUserQuestion` and a question has clean discrete options, invoke it.
+   - When the host exposes `ask_question`, `AskUserQuestion`, or DSH's `ask_user_question`, use it for discrete choices. In DSH, use stable question IDs and option labels; a timed `pending` result or a skipped item is not an answer or permission.
    - When a question genuinely needs free-form details (business rules, copy, custom edge behavior), ask in concise numbered plain text.
 5. **Respect the escape hatch**: If the user says `够了`, `直接出`, `按默认走`, or `skip`, stop interviewing immediately, state the remaining assumptions explicitly in the Spec's `Assumptions` block, and proceed to Step 4.
 
@@ -36,4 +36,4 @@ You are ready to compile the Spec when these 5 items are locked down (either exp
 2. **Affected boundary / files / interfaces**
 3. **Failure & edge-case behavior** (how errors/conflicts/empty states behave)
 4. **Verification criterion** (exact test, build, or command GPT must pass before stopping)
-5. **Constraints from project rules & existing `omp` memory**
+5. **Constraints from project rules and the executor's memory**

@@ -356,11 +356,11 @@ class BridgeTests(FixtureTest):
     def process(self, pid=41, executable="codex", args=()):
         return {"pid": pid, "name": Path(executable).name, "argv": [executable, *args], "cwd": self.cwd}
 
-    def herdr(self, *, tracked=False, blocked=False, change=False):
+    def herdr(self, *, tracked=False, blocked=False, change=False, target="w1:p1"):
         self.binaries.add("herdr")
         trace = []
-        agent = {"agent": "codex", "pane_id": "w1:p1", "agent_status": "blocked" if blocked else "idle"}
-        rows = [{"pane_id": "w1:p1", "terminal_title": "Codex", "cwd": self.cwd},
+        agent = {"agent": "codex", "pane_id": target, "agent_status": "blocked" if blocked else "idle"}
+        rows = [{"pane_id": target, "terminal_title": "Codex", "cwd": self.cwd},
                 {"pane_id": "w1:p2", "terminal_title": "Codex from shell", "cwd": self.cwd},
                 {"pane_id": "w1:p3", "terminal_title": "Omp", "agent": "omp"},
                 {"pane_id": "w1:p4", "terminal_title": "Codex.app"}]
@@ -414,6 +414,16 @@ class BridgeTests(FixtureTest):
         self.assertEqual(trace, [["pane", "send-text", "w1:p1", MESSAGE], ["pane", "send-keys", "w1:p1", "Enter"]])
         rc, report = self.bridge("read-screen", "--backend", "herdr", "--target", "w1:p1", "--lines", "1")
         self.assertEqual((rc, report["screen"]), (0, "Codex reply"))
+
+    def test_herdr_discovers_and_dispatches_to_alphanumeric_panes(self):
+        for target in ("wC:p1", "wAF:pB9"):
+            with self.subTest(target=target):
+                trace = self.herdr(target=target)
+                rc, report = self.bridge("discover", "--backend", "herdr")
+                self.assertEqual((rc, report["recommended_target"]), (0, target))
+                rc, report = self.bridge("send", "--backend", "herdr", "--target", target, "--stdin", stdin=MESSAGE)
+                self.assertEqual((rc, report["target"], report["submitted"]), (0, target, True))
+                self.assertEqual(trace, [["pane", "send-text", target, MESSAGE], ["pane", "send-keys", target, "Enter"]])
 
     def test_herdr_does_not_press_enter_after_foreground_pid_changes(self):
         trace = self.herdr(change=True)

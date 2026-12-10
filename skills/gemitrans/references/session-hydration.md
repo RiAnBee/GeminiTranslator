@@ -70,8 +70,10 @@ Backend priority during `discover`:
 2. Globally remembered `last_backend` (if currently available)
 3. Auto-detected live environment order: `herdr` (`HERDR_ENV=1`) -> `tern` (`tern ls --json`) -> `terminal-app` (macOS `Terminal.app`) -> `omp-resume` (only if lease is free) -> `clipboard`
 
+A reachable backend named with `discover --backend` takes priority over those defaults.
+
 ### Terminal-Specific Caveats
-- **Herdr**: Requires `HERDR_ENV=1` (running inside a Herdr workspace). Uses `herdr agent prompt <target> <text>` and `herdr agent read <target>`. Refuses if agent state is `blocked` unless `--force`.
+- **Herdr**: Auto-probes only with `HERDR_ENV=1`. From a standalone host such as DSH Desktop App or Web UI, add `--backend herdr` to `discover`, `read-screen`, and `send` to probe a reachable external socket. Uses `herdr agent prompt <target> <text>` and `herdr agent read <target>`. Refuses if agent state is `blocked` unless `--force`.
 - **Tern**: Uses `tern ls --json`, `tern capture <block> --surfaces`, and `tern send <block> paste <text>` + `tern send <block> keys Enter`.
 - **macOS Terminal.app**: Uses `osascript` to discover tabs/processes/TTY. For multi-line specs, copies to clipboard and attempts `Cmd+V` + `Return`; when Accessibility blocks paste, it can write a handoff `.md` and send a single-line `do script` pointer to the confirmed tab. Both routes need working Apple Events.
 - **Sandboxed Hosts (e.g., Antigravity CLI)**: Standard terminal sandboxes deny reads under `~/.omp/` / `~/.local/share/cortexkit/` / `~/.claude-mem/` and daemon sockets (`Tern`, `Herdr`). Running `omp_hydrate.py` / `omp_bridge.py` in those hosts requires sandbox bypass permission (`BypassSandbox`) or allowlisting those commands.
@@ -122,3 +124,17 @@ These are observations from Codex CLI **0.171.0**, an isolated `CODEX_HOME` and 
 | TUI closed, daemon running | Plain queue persisted until `queue --resume`; then both queued messages ran headlessly without a TUI, and the lock persisted. |
 
 Queue is **not** a selectable bridge backend: an RC 0 can mean enqueued rather than delivered, and live visibility depends on mode. Use a confirmed live pane first; headless execution is not visible in a closed TUI.
+
+## 7. DSH Host Permissions
+
+DSH Desktop App uses the shared Web host; `dsh web` runs that host for a browser. The scripts run where the DSH shell runs, not on the browser machine. Use a local host with access to the executor sessions and terminal, or use the displayed Spec for a manual handoff.
+
+| DSH shell mode | What the adapters need |
+|---|---|
+| `read-only` | Hydrate from `~/.omp`, `~/.codex` (or `CODEX_HOME`), Magic Context, and Claude Mem when readable. DSH's file-effect policy restricts writes; it does not itself confine reads to the workspace. |
+| `workspace-write` | Writes are limited to the workspace, the backend's temp area, and extra writable roots where supported. Before dispatch, check access to the XDG state and handoff paths; use authorized roots or set `GEMITRANS_STATE_FILE` / `GEMITRANS_HANDOFFS_DIR` to writable locations outside the repo. A headless executor also needs write access to its own session store. |
+| `danger-full-access` | Bypasses DSH process confinement, not OS permissions. Use only when the exact action needs it and the user authorizes it. |
+
+Herdr / Tern sockets must be reachable from the DSH host; shell mode alone does not establish that. From outside `HERDR_ENV=1`, pass `--backend herdr` explicitly to either bridge. Terminal.app requires Apple Events and, for live paste, Accessibility. If a command is denied, use DSH's permission prompt for the narrowest sufficient access where available. If delivery is uncertain, inspect the pane before requesting a resend. Sandbox approval never replaces the skill's `发送！` gate.
+
+Upstream: [process sandbox](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/docs/subsystems/sandbox.md) and [Desktop host](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/apps/desktop/README.md).

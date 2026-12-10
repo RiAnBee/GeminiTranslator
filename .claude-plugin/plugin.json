@@ -1,8 +1,8 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "gemitrans",
-  "version": "0.2.0",
-  "description": "GeminiTranslator (/gemitrans): Use Gemini as a bidirectional translator, grill-me spec architect, and session-aware dispatcher for GPT / omp or Codex CLI. Codex Desktop origins are read-only. 申请中译中 / 请求中译中 / gemini 救我。",
+  "version": "0.3.0",
+  "description": "GeminiTranslator (/gemitrans): Use Gemini or DeepSeek (DSH Desktop App / Web UI / CLI) to clarify requirements, confirm dispatch, and explain output from omp or Codex CLI. Codex Desktop origins are read-only. 申请中译中 / 请求中译中 / gemini 救我 / deepseek 救我 / dsh 救我。",
   "author": {
     "name": "Donglin",
     "url": "https://github.com/RiAnBee"
@@ -12,6 +12,8 @@
   "license": "MIT",
   "keywords": [
     "gemini",
+    "deepseek",
+    "dsh",
     "gpt",
     "omp",
     "codex-cli",

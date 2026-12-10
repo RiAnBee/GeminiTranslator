@@ -17,7 +17,7 @@ from bridge_state import empty_state, get_handoffs_dir, get_state_file, load_sta
 from codex_hydrate import resolve_session
 from codex_runtime import (GUI_TEXT, UUID_RE, get_codex_home, probe_ownership,
                            process_identity, run_command, same_cwd, scan_cli_processes)
-from omp_bridge import TERMINAL_LIST_SCRIPT, copy_to_clipboard, read_spec_input, resolve_bin
+from omp_bridge import HERDR_PANE_ID, TERMINAL_LIST_SCRIPT, copy_to_clipboard, read_spec_input, resolve_bin
 
 LIVE = ("herdr", "tern", "terminal-app")
 HEADLESS = "codex-exec-resume"
@@ -98,7 +98,7 @@ def probe_herdr(cwd, explicit=False):
     pane_rows = {str(p.get("pane_id")): p for p in rows_from(panes, "panes")} if not rp else {}
     candidates = []
     for pane_id in dict.fromkeys([*agent_rows, *pane_rows]):
-        if not re.fullmatch(r"w\d+:p\d+", pane_id) or pane_id == os.environ.get("HERDR_PANE_ID"):
+        if not re.fullmatch(HERDR_PANE_ID, pane_id) or pane_id == os.environ.get("HERDR_PANE_ID"):
             continue
         agent = agent_rows.get(pane_id, {})
         pane = {**agent, **pane_rows.get(pane_id, {})}
