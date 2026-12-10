@@ -1,6 +1,6 @@
 # Deep Session & Memory Hydration Reference
 
-Use this reference when attaching to an existing `omp` or Codex CLI session. Read the Codex sections before choosing a Codex CLI bridge.
+Use this reference when attaching to an OMP, Codex CLI, Pi, or OpenCode 2.x executor. Select the store and verify the terminal target separately.
 
 ---
 
@@ -65,15 +65,10 @@ python3 "$SKILL_DIR/scripts/omp_hydrate.py" inspect "<SESSION>" --json
 
 `omp_bridge.py` remembers the most recently used backend and per-session bindings in `~/.config/gemitrans/state.json` (or `$XDG_CONFIG_HOME/gemitrans/state.json`, overrideable via `GEMITRANS_STATE_FILE`).
 
-Backend priority during `discover`:
-1. Remembered per-session binding (if that backend is currently alive/available)
-2. Globally remembered `last_backend` (if currently available)
-3. Auto-detected live environment order: `herdr` (`HERDR_ENV=1`) -> `tern` (`tern ls --json`) -> `terminal-app` (macOS `Terminal.app`) -> `omp-resume` (only if lease is free) -> `clipboard`
-
-A reachable backend named with `discover --backend` takes priority over those defaults.
+Only backends with matching non-caller panes rank as live targets. Among them, OMP prefers a backend specified to `discover`, a per-session binding, the last successful live backend, then Herdr, Tern, and Terminal.app. With no matching pane, it checks the OMP lease before recommending `omp-resume`; otherwise use `clipboard`.
 
 ### Terminal-Specific Caveats
-- **Herdr**: Auto-probes only with `HERDR_ENV=1`. From a standalone host such as DSH Desktop App or Web UI, add `--backend herdr` to `discover`, `read-screen`, and `send` to probe a reachable external socket. Uses `herdr agent prompt <target> <text>` and `herdr agent read <target>`. Refuses if agent state is `blocked` unless `--force`.
+- **Herdr**: Auto-probes only with `HERDR_ENV=1`; outside it, pass `--backend herdr` to `discover`, `read-screen`, and `send`. Tracked agents use `herdr agent prompt` and `herdr agent read`; untracked panes require foreground OMP from `herdr pane process-info --pane ID`. Exclude `HERDR_PANE_ID`. Resolve blocked dialogs before dispatch.
 - **Tern**: Uses `tern ls --json`, `tern capture <block> --surfaces`, and `tern send <block> paste <text>` + `tern send <block> keys Enter`.
 - **macOS Terminal.app**: Uses `osascript` to discover tabs/processes/TTY. For multi-line specs, copies to clipboard and attempts `Cmd+V` + `Return`; when Accessibility blocks paste, it can write a handoff `.md` and send a single-line `do script` pointer to the confirmed tab. Both routes need working Apple Events.
 - **Sandboxed Hosts (e.g., Antigravity CLI)**: Standard terminal sandboxes deny reads under `~/.omp/` / `~/.local/share/cortexkit/` / `~/.claude-mem/` and daemon sockets (`Tern`, `Herdr`). Running `omp_hydrate.py` / `omp_bridge.py` in those hosts requires sandbox bypass permission (`BypassSandbox`) or allowlisting those commands.
@@ -131,10 +126,61 @@ DSH Desktop App uses the shared Web host; `dsh web` runs that host for a browser
 
 | DSH shell mode | What the adapters need |
 |---|---|
-| `read-only` | Hydrate from `~/.omp`, `~/.codex` (or `CODEX_HOME`), Magic Context, and Claude Mem when readable. DSH's file-effect policy restricts writes; it does not itself confine reads to the workspace. |
+| `read-only` | Hydrate the selected executor store, Magic Context, and Claude Mem when readable. DSH's file-effect policy restricts writes; it does not itself confine reads to the workspace. |
 | `workspace-write` | Writes are limited to the workspace, the backend's temp area, and extra writable roots where supported. Before dispatch, check access to the XDG state and handoff paths; use authorized roots or set `GEMITRANS_STATE_FILE` / `GEMITRANS_HANDOFFS_DIR` to writable locations outside the repo. A headless executor also needs write access to its own session store. |
 | `danger-full-access` | Bypasses DSH process confinement, not OS permissions. Use only when the exact action needs it and the user authorizes it. |
 
-Herdr / Tern sockets must be reachable from the DSH host; shell mode alone does not establish that. From outside `HERDR_ENV=1`, pass `--backend herdr` explicitly to either bridge. Terminal.app requires Apple Events and, for live paste, Accessibility. If a command is denied, use DSH's permission prompt for the narrowest sufficient access where available. If delivery is uncertain, inspect the pane before requesting a resend. Sandbox approval never replaces the skill's `发送！` gate.
+Herdr / Tern sockets must be reachable from the DSH host; shell mode alone does not establish that. From outside `HERDR_ENV=1`, pass `--backend herdr` explicitly to the executor bridge. Terminal.app requires Apple Events and, for live paste, Accessibility. If a command is denied, use DSH's permission prompt for the narrowest sufficient access where available. If delivery is uncertain, inspect the pane before requesting a resend. Sandbox approval never replaces the skill's `发送！` gate.
 
 Upstream: [process sandbox](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/docs/subsystems/sandbox.md) and [Desktop host](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/apps/desktop/README.md).
+
+## 8. Pi Hydration and Terminal Bridge
+
+Source: [`earendil-works/pi` `main` at `57f0438162a9f7a1de1e0f0e2f877c06bfa613df`](https://github.com/earendil-works/pi/commit/57f0438162a9f7a1de1e0f0e2f877c06bfa613df), especially [session format](https://github.com/earendil-works/pi/blob/57f0438162a9f7a1de1e0f0e2f877c06bfa613df/packages/coding-agent/docs/session-format.md), [configuration](https://github.com/earendil-works/pi/blob/57f0438162a9f7a1de1e0f0e2f877c06bfa613df/packages/coding-agent/docs/configuration.md), and [session manager](https://github.com/earendil-works/pi/blob/57f0438162a9f7a1de1e0f0e2f877c06bfa613df/packages/coding-agent/src/core/session-manager.ts).
+
+```bash
+python3 "$SKILL_DIR/scripts/pi_hydrate.py" list --cwd "$PWD" --limit 10 --json
+python3 "$SKILL_DIR/scripts/pi_hydrate.py" inspect "<SESSION>" --cwd "$PWD" --no-http
+python3 "$SKILL_DIR/scripts/pi_bridge.py" discover --session-id "<SESSION_ID>" --cwd "$PWD" --json
+```
+
+- Resolve by full ID, unique ID prefix, `session_info` display name, `.jsonl` path, or `latest` (prefers matching cwd). A duplicate selector returns exit `2` and candidate metadata. `inspect --resolve-only --json` does not hydrate transcript or memory. `--turn-range 10:15 --full-tools --max-chars 0` expands selected turns.
+- Default: `~/.pi/agent/sessions/`, grouped by cwd. To isolate OMP, the adapters ignore ambient `PI_CODING_AGENT_DIR`; select a Pi root with `--pi-agent-dir`. Session-directory precedence is `--session-dir`, `PI_CODING_AGENT_SESSION_DIR`, project/agent `sessionDir`, then the Pi default. Known OMP paths or aliases cannot act as Pi stores. Keep the same store flags for `discover`, `state`, `read-screen`, and `send`.
+- Walk `parentId` from the last **persisted** entry; report off-branch entries separately, plus compactions, branch summaries, model and thinking changes, names, custom entries, and tool calls/results. Moving around the tree without appending is not observable on disk. Companion layers include Magic Context, Claude Mem, project rules, and Pi's `SYSTEM.md` / `APPEND_SYSTEM.md`.
+- Use a confirmed live Pi CLI pane. `pi-print` is explicitly selected and runs `pi -p --session <resolved-path> --session-dir <store>` with the Spec on stdin and `PI_CODING_AGENT_DIR` set to that Pi agent root. External or known OMP transcripts are not resumable. Pi exclusively creates a new file, then appends without a native writer lease. Any visible Pi process or incomplete ownership evidence blocks headless execution. The bridge serializes its own launches and checks again before starting; it cannot prevent an independent client from starting concurrently.
+
+Pi loads `gemitrans` through `/skill:gemitrans` from [its Agent Skills roots](https://github.com/earendil-works/pi/blob/57f0438162a9f7a1de1e0f0e2f877c06bfa613df/packages/coding-agent/docs/skills.md): `~/.pi/agent/skills`, `.pi/skills`, `~/.agents/skills`, and `.agents/skills`. `scripts/install.sh --also-pi` honors `PI_CODING_AGENT_DIR` for installation except paths in or resolving into the OMP tree. Core Pi has `read`, `write`, `edit`, and `bash`, but no question picker; wait for plain-text `发送！`.
+
+## 9. OpenCode 2.x Hydration and Terminal Bridge
+
+Sources: [`anomalyco/opencode` `v2.5.1` at `d98c6c183c72d0f9aa66108721b2a27c04936df2`](https://github.com/anomalyco/opencode/commit/d98c6c183c72d0f9aa66108721b2a27c04936df2) and [`dev` at `e160cfd4488c3f75e425267d35228d0c5f1e4340`](https://github.com/anomalyco/opencode/commit/e160cfd4488c3f75e425267d35228d0c5f1e4340). See the [pinned source entry points](../../../CONTRIBUTING.md#pinned-dual-role-contracts).
+
+```bash
+python3 "$SKILL_DIR/scripts/opencode_hydrate.py" list --cwd "$PWD" --limit 10 --json
+python3 "$SKILL_DIR/scripts/opencode_hydrate.py" inspect "<SESSION>" --db /absolute/opencode.db --no-http
+python3 "$SKILL_DIR/scripts/opencode_bridge.py" discover --session-id "<SESSION_ID>" --db /absolute/opencode.db --json
+```
+
+- The standard local DB is `$XDG_DATA_HOME/opencode/opencode.db` (default `~/.local/share/opencode/opencode.db`). `OPENCODE_DB` is absolute or relative to OpenCode's data directory; `:memory:` is unavailable to an external reader. For a custom channel DB (`opencode-<channel>.db`), specify `--db`; `--data-dir` points directly at the OpenCode data directory.
+- Read `session_v2`, `session_message`, `session_part`, and the project worktree. The transcript orders messages by `seq` and parts by `ordinal`; it includes model/provider, tool I/O, reasoning, summaries/compactions and related child sessions. Companion context includes matching Magic Context, Claude Mem SQLite, and project instructions.
+- Resolve ID, prefix, title/slug, and `latest` in the requested cwd/worktree; a direct SQLite path selects `latest` in that DB. An OpenCode `info`/`messages` JSON export, legacy v1 SQLite (`session`, `message`, `part`) and early v2 storage can be inspected but not resumed. Never guess a legacy path or run a migration to read it.
+- Read a private DB/WAL snapshot with SQLite `mode=ro`, leaving the source DB, `-wal`, and `-shm` unchanged. If a consistent snapshot cannot be opened, immutable reading may omit WAL changes and is ineligible for dispatch. Restrict reads with `--turn-range START:END --full-tools`; use `--resolve-only --json` for candidate matching.
+- The CLI/TUI, Desktop, and Web clients can share a local service and DB. The DB cannot prove which client wrote a session; only a confirmed foreground **local CLI** pane can be captured or sent to. Never capture GUI or browser windows. `--server` can attach to an explicit endpoint; such panes do not establish local DB identity and are excluded.
+- `opencode-run` explicitly runs the 2.5.x CLI as `opencode run --standalone --session <id>` with the selected absolute `OPENCODE_DB` and the Spec on stdin. A normal `run` can reuse a managed service; `--standalone` starts a private server. The bridge blocks headless execution on a local OpenCode process (including Desktop/server), live or unreadable service registration, busy session or restartable work in the DB, or unreadable ownership evidence. It rechecks the exact session just before launch: upstream can create a session when the requested ID disappears. The probe is not an atomic lease. Headless `run` cancels interactive questions and does not opt into auto-approving permissions.
+
+OpenCode uses the `skill` tool (`id: gemitrans`), not a native `/skill:gemitrans` command. [Global roots](https://github.com/anomalyco/opencode/blob/d98c6c183c72d0f9aa66108721b2a27c04936df2/services/site/src/docs/content/skills.mdx): `~/.config/opencode/skills`, `~/.agents/skills`, `~/.claude/skills`; project roots are `.opencode/skills`, `.agents/skills`, `.claude/skills`. `scripts/install.sh --also-opencode` uses `OPENCODE_CONFIG_DIR/skills` or `$XDG_CONFIG_HOME/opencode/skills`. Interactive clients expose `question`; the send gate accepts only a submitted exact `发送！`, never a dismissed or unanswered form.
+
+## 10. Translator and Terminal Selection
+
+OMP host support targets installed `19.4.11`, upstream [`466650e50829dfbc461ec28540dc2394d9cabe0f`](https://github.com/can1357/oh-my-pi/commit/466650e50829dfbc461ec28540dc2394d9cabe0f). The shared skill install (`~/.agents/skills/gemitrans`) exposes `/skill:gemitrans`; `omp --plugin-dir <repo>` also registers the namespaced command `/gemitrans:gemitrans`. Use bare `/gemitrans` when registered separately. OMP's interactive `ask` can submit defaults on a timeout. Use an empty text field for the `发送！` gate and reject `timedOut`, missing, skipped, or cancelled answers.
+
+For every executor, Herdr is optional:
+
+| Translator's environment | Matching executor CLI pane | Action |
+|---|---|---|
+| In Herdr | In Herdr | Auto-probe `agent list` and `pane list` / `pane process-info`; exclude the caller pane. |
+| Outside Herdr | In Herdr | Pass `--backend herdr` explicitly to use a reachable socket. |
+| In Herdr | Outside Herdr | An empty Herdr probe does not outrank an actual matching Tern or Terminal.app pane. |
+| Outside Herdr | Outside Herdr | Probe Tern then Terminal.app, guarded headless, and clipboard; Herdr need not be installed. |
+
+Use `discover` then `read-screen --backend <live> --target <pane-or-tab>` to check the exact session and ready composer. Terminal.app refers to a CLI in a verified terminal tab, not an executor GUI. Scope Pi bindings by session directory and OpenCode bindings by canonical DB path; neither overwrites `codex_cli` or OMP state. The Pi and OpenCode clipboard backends write a private `.md` for manual handoff even without a clipboard utility.

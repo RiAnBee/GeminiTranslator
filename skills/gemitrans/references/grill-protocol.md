@@ -25,9 +25,10 @@ Before asking the user ANY question:
 2. **One to two sharp questions per turn**: Never dump a 10-item questionnaire wall.
 3. **Provide recommended defaults**: Every question should include a crisp default recommendation so the user can answer effortlessly (`1a, 2 按默认` or `都按推荐`).
 4. **Use interactive choice UI wisely**:
-   - When the host exposes `ask_question`, `AskUserQuestion`, or DSH's `ask_user_question`, use it for discrete choices. In DSH, use stable question IDs and option labels; a timed `pending` result or a skipped item is not an answer or permission.
-   - When a question genuinely needs free-form details (business rules, copy, custom edge behavior), ask in concise numbered plain text.
+   - Use `ask_question`, `AskUserQuestion`, DSH's `ask_user_question`, OMP's interactive `ask` (HTML form), or OpenCode 2.x's `question` for discrete choices. Use stable labels in DSH; an unanswered, skipped, dismissed, or timed-out question is not a choice.
+   - Pi has no core picker. Ask in concise numbered plain text there, in any host without a picker, or when the answer needs free-form details.
 5. **Respect the escape hatch**: If the user says `够了`, `直接出`, `按默认走`, or `skip`, stop interviewing immediately, state the remaining assumptions explicitly in the Spec's `Assumptions` block, and proceed to Step 4.
+6. **Separate defaults from send approval**: Present the final Spec and the exact executor, session, and target before asking for `发送！`. Never preselect approval. DSH timed questions use `timeout: -1` for this gate; OMP `ask` uses an initially empty text field and rejects `timedOut`; OpenCode `question` requires a submitted, nonempty answer. With no picker, wait for `发送！` in a new user message. Skipping the interview does not approve dispatch.
 
 ## 4. Done Criteria Before Leaving `grill-me`
 

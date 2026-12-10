@@ -255,6 +255,9 @@ class BridgeTests(unittest.TestCase):
         self.state_file = self.root / "state.json"
         self.handoffs_dir = self.root / "handoffs"
         self.log_file = self.root / "calls.log"
+        inventory = mock.patch.object(omp_bridge, "scan_processes", return_value=([], []))
+        inventory.start()
+        self.addCleanup(inventory.stop)
 
         # Mock herdr
         make_exec(

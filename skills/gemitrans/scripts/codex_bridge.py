@@ -13,19 +13,16 @@ import tempfile
 import time
 from pathlib import Path
 
-from bridge_state import empty_state, get_handoffs_dir, get_state_file, load_state, now_iso, update_state
+from bridge_state import get_handoffs_dir, get_state_file, mapping, record_scoped_binding, scoped_state
 from codex_hydrate import resolve_session
 from codex_runtime import (GUI_TEXT, UUID_RE, get_codex_home, probe_ownership,
                            process_identity, run_command, same_cwd, scan_cli_processes)
+from executor_runtime import caller_pids, caller_ttys
 from omp_bridge import HERDR_PANE_ID, TERMINAL_LIST_SCRIPT, copy_to_clipboard, read_spec_input, resolve_bin
 
 LIVE = ("herdr", "tern", "terminal-app")
 HEADLESS = "codex-exec-resume"
 BACKENDS = LIVE + (HEADLESS, "clipboard")
-
-
-def mapping(value):
-    return value if isinstance(value, dict) else {}
 
 
 def decoded(text):
@@ -58,6 +55,16 @@ def pane_probe(binary, candidates):
     return {"available": True, "binary": binary, "candidates": candidates}
 
 
+def codex_foreground_filter():
+    callers = caller_pids()
+
+    def identity(row):
+        proc = process_identity(row)
+        return proc if proc and proc["pid"] and not row.get("caller") and int(proc["pid"]) not in callers else None
+
+    return identity
+
+
 def make_candidate(target, row, proc, cwd, **extra):
     title = str(row.get("terminal_title_stripped") or row.get("title") or row.get("terminal_title") or "")
     pcwd = str(proc.get("cwd") or row.get("foreground_cwd") or row.get("cwd") or "")
@@ -75,13 +82,13 @@ def herdr_session_id(row):
     return ""
 
 
-def herdr_foreground(binary, target):
+def herdr_foreground(binary, target, identify=process_identity):
     rc, raw, _ = run_command([binary, "pane", "process-info", "--pane", target], timeout=3)
     if rc:
         return None
     info = result_object(raw)
     rows = mapping(info.get("process_info", info)).get("foreground_processes") or []
-    return next((p for row in rows if (p := process_identity(mapping(row))) is not None and not p["remote"]), None)
+    return next((p for row in rows if (p := identify(mapping(row))) is not None and not p["remote"]), None)
 
 
 def probe_herdr(cwd, explicit=False):
@@ -96,17 +103,18 @@ def probe_herdr(cwd, explicit=False):
         return unavailable((ea or ep).strip() or "Herdr socket unavailable.", binary)
     agent_rows = {str(a.get("pane_id")): a for a in rows_from(agents, "agents")} if not ra else {}
     pane_rows = {str(p.get("pane_id")): p for p in rows_from(panes, "panes")} if not rp else {}
+    identify = codex_foreground_filter()
     candidates = []
     for pane_id in dict.fromkeys([*agent_rows, *pane_rows]):
         if not re.fullmatch(HERDR_PANE_ID, pane_id) or pane_id == os.environ.get("HERDR_PANE_ID"):
             continue
         agent = agent_rows.get(pane_id, {})
         pane = {**agent, **pane_rows.get(pane_id, {})}
-        kind = str(agent.get("agent") or pane.get("agent") or pane.get("kind") or "").casefold()
+        kind = str(agent.get("agent") or pane.get("agent") or "").casefold()
         tracked = bool(agent and kind == "codex")
         if (kind and kind != "codex") or GUI_TEXT.search(str(pane.get("title") or pane.get("terminal_title") or "")):
             continue
-        proc = herdr_foreground(binary, pane_id)
+        proc = herdr_foreground(binary, pane_id, identify=identify)
         if proc is None:
             continue
         candidates.append(make_candidate(pane_id, pane, proc, cwd,
@@ -133,11 +141,11 @@ def tern_blocks(node, session=""):
                 yield session, str(target), node
 
 
-def tern_foreground(binary, target):
+def tern_foreground(binary, target, identify=process_identity):
     rc, out, _ = run_command([binary, "process", target, "--json"], timeout=3)
     if rc:
         return None
-    proc = process_identity(mapping(result_object(out).get("foreground")))
+    proc = identify(mapping(result_object(out).get("foreground")))
     return proc if proc and not proc["remote"] else None
 
 
@@ -149,7 +157,8 @@ def probe_tern(cwd):
     data = decoded(raw)
     if rc or data is None:
         return unavailable(err.strip() or "tern ls did not return JSON.", binary)
-    callers = {str(value) for value in (os.environ.get("TERN_PANE"), mapping(data).get("caller_pane")) if value}
+    callers = {str(value) for value in (os.environ.get("TERN_PANE"), mapping(data).get("caller_pane")) if value is not None}
+    identify = codex_foreground_filter()
     candidates = []
     for session, target, row in tern_blocks(data):
         qualified = f"{session}/{target}" if session else target
@@ -158,7 +167,7 @@ def probe_tern(cwd):
                 or row.get("live") is False or (exited is not None and exited is not False)
                 or GUI_TEXT.search(f"{row.get('program', '')} {row.get('title', '')}")):
             continue
-        proc = tern_foreground(binary, target)
+        proc = tern_foreground(binary, target, identify=identify)
         if proc:
             candidates.append(make_candidate(target, row, proc, cwd, qualified_target=qualified))
     return pane_probe(binary, candidates)
@@ -167,7 +176,8 @@ def probe_tern(cwd):
 def probe_terminal(cwd, processes):
     if sys.platform != "darwin":
         return unavailable("Terminal.app is macOS only.")
-    by_tty = {p["tty"]: p for p in processes if p["foreground"] and not p["remote"]}
+    callers = caller_ttys() if processes else set()
+    by_tty = {p["tty"]: p for p in processes if p["foreground"] and not p["remote"] and p["tty"] not in callers}
     if not by_tty:
         return unavailable("No local foreground Codex CLI TTY found.")
     osa = resolve_bin("osascript")
@@ -189,25 +199,11 @@ def probe_terminal(cwd, processes):
 
 
 def saved_state(home):
-    saved = mapping(mapping(load_state().get("codex_cli")).get(str(home)))
-    return {**empty_state(), **saved, "session_bindings": mapping(saved.get("session_bindings"))}
+    return scoped_state("codex_cli", home)
 
 
 def record_binding(home, backend, target, session_id, cwd):
-    with update_state() as state:
-        namespaced = mapping(state.get("codex_cli"))
-        state["codex_cli"] = namespaced
-        saved = mapping(namespaced.get(str(home)))
-        namespaced[str(home)] = saved
-        ts = now_iso()
-        saved.update(last_backend=backend, last_target=target, updated_at=ts)
-        if cwd:
-            saved["last_cwd"] = cwd
-        if session_id:
-            saved["last_session_id"] = session_id
-            bindings = mapping(saved.get("session_bindings"))
-            saved["session_bindings"] = bindings
-            bindings[session_id] = dict(backend=backend, target=target, cwd=cwd, updated_at=ts)
+    record_scoped_binding("codex_cli", home, backend, target, session_id, cwd)
     return saved_state(home)
 
 
@@ -254,6 +250,10 @@ def headless_block(ownership, live_related=False, allow_conflict=False):
     status = ownership["process_status"]
     if status == "unknown":
         return "Local Codex CLI process ownership is unknown."
+    if allow_conflict and ownership["live_cli"]:
+        ttys = caller_ttys()
+        if any(row["tty"] in ttys for row in ownership["live_cli"]):
+            return "The caller's own Codex CLI may own this thread."
     if not allow_conflict and (status == "held" or live_related):
         return "A live Codex CLI may own this thread. Use the confirmed pane or close it before resuming."
     return ""
@@ -273,11 +273,12 @@ def discover(home, session, cwd, explicit_backend=None):
         probe["backend"] = name
         probe["candidates"].sort(key=lambda c: c["score"], reverse=True)
     live_order = list(dict.fromkeys(b for b in (binding.get("backend"), saved.get("last_backend"), *LIVE) if b in LIVE))
+    name, candidate, ambiguous = None, None, False
     if eligible:
-        name, candidate, ambiguous = pick_live(probes, session_id, cwd, binding, live_order,
-                                               backend=explicit_backend if explicit_backend in LIVE else None)
-    else:
-        name, candidate, ambiguous = None, None, False
+        if explicit_backend in LIVE:
+            name, candidate, ambiguous = pick_live(probes, session_id, cwd, binding, live_order, backend=explicit_backend)
+        if not name and not ambiguous:
+            name, candidate, ambiguous = pick_live(probes, session_id, cwd, binding, live_order)
     live_related = bool(session_id and any(match_strength(c, session_id, cwd) >= 0 for b in LIVE for c in probes[b]["candidates"]))
     codex = resolve_bin("codex", [str(Path.home() / ".local/bin/codex")])
     if not codex:
@@ -307,10 +308,11 @@ def discover(home, session, cwd, explicit_backend=None):
             "ambiguous_targets": ambiguous, "probes": probes}
 
 
-def handoff_file(text, session_id):
+def handoff_file(text, session_id, executor="codex"):
     directory = get_handoffs_dir().resolve()
     directory.mkdir(parents=True, mode=0o700, exist_ok=True)
-    fd, name = tempfile.mkstemp(dir=directory, prefix=f"codex-{session_id or 'spec'}-", suffix=".md")
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", session_id or "spec")[:80]
+    fd, name = tempfile.mkstemp(dir=directory, prefix=f"{executor}-{slug}-", suffix=".md")
     with os.fdopen(fd, "w", encoding="utf-8") as out:
         out.write(text)
     return Path(name)
@@ -348,7 +350,7 @@ def paste_then_enter(paste, enter, method, no_enter, still_foreground):
 
 
 def same_process(probe, binary, candidate):
-    current = probe(binary, candidate["target"])
+    current = probe(binary, candidate["target"], identify=codex_foreground_filter())
     return bool(current and current["pid"] and current["pid"] == candidate["pid"])
 
 
@@ -424,14 +426,15 @@ def terminal_foreground(candidate):
                and p["tty"] == candidate["tty"].removeprefix("/dev/") for p in current)
 
 
-def terminal_send(binary, candidate, text, session_id, args):
-    if not terminal_foreground(candidate):
-        return error_result("Foreground Codex CLI process changed; rediscover before sending.")
+def terminal_send(binary, candidate, text, session_id, args, still_foreground=None, write_handoff=handoff_file):
+    still_foreground = still_foreground or (lambda: terminal_foreground(candidate))
+    if not still_foreground():
+        return error_result("Foreground CLI process changed; rediscover before sending.")
     if not args.no_paste:
         allowed, result, _ = run_command([binary, "-e", 'tell application "System Events" to return UI elements enabled'], timeout=4)
         if allowed == 0 and result.strip().lower() == "true" and copy_to_clipboard(text)[0]:
-            if not terminal_foreground(candidate):
-                return error_result("Foreground Codex CLI process changed; only the clipboard was updated.")
+            if not still_foreground():
+                return error_result("Foreground CLI process changed; only the clipboard was updated.")
             rc, out, err = terminal_call(binary, candidate,
                                          'set selected of t to true\n        set index of window id wid to 1\n        activate',
                                          TERMINAL_SELECTED + TERMINAL_KEY.replace("KEY_ACTION", 'keystroke "v" using command down'))
@@ -441,18 +444,18 @@ def terminal_send(binary, candidate, text, session_id, args):
                 if args.no_enter:
                     return {"ok": True, "method": "pbcopy + Cmd+V", "submitted": False}
                 time.sleep(0.15)
-                if not terminal_foreground(candidate):
+                if not still_foreground():
                     return error_result("Paste was sent but the foreground process changed; Return was not sent.",
                                         paste_delivered=True, submitted=False)
                 rc, out, err = terminal_call(binary, candidate, "", TERMINAL_SELECTED + TERMINAL_KEY.replace("KEY_ACTION", "key code 36"))
                 return command_result(rc, out, err, "pbcopy + Cmd+V + Return",
                                       **({"paste_delivered": True, "delivery_unknown": True} if rc else {"submitted": True}))
-    path = handoff_file(text, session_id)
+    path = write_handoff(text, session_id)
     fields = {"handoff_file": str(path)}
     if args.no_enter:
         return error_result("Paste is unavailable; --no-enter does not permit sending a handoff pointer.", **fields)
-    if not terminal_foreground(candidate):
-        return error_result("Foreground Codex CLI process changed; use the handoff file or rediscover.", **fields)
+    if not still_foreground():
+        return error_result("Foreground CLI process changed; use the handoff file or rediscover.", **fields)
     rc, out, err = terminal_call(binary, candidate, "do script (item 4 of argv) in t", values=(pointer_text(path),))
     return command_result(rc, out, err, "Terminal.app handoff file pointer", **fields,
                           **({"delivery_unknown": True} if rc else {"submitted": True}))

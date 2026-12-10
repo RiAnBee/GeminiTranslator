@@ -28,10 +28,26 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from bridge_state import get_handoffs_dir, get_state_file, load_state, now_iso, update_state
+from codex_runtime import same_cwd
+from executor_runtime import caller_pids, caller_ttys, identify, launcher, scan_processes
 
 
 SUPPORTED_BACKENDS = ("herdr", "tern", "terminal-app", "omp-resume", "clipboard")
 HERDR_PANE_ID = r"w[0-9A-Za-z]+:p[0-9A-Za-z]+"
+LIVE_BACKENDS = SUPPORTED_BACKENDS[:3]
+
+
+def available_candidates(probe):
+    return [row for row in probe.get("candidates", ()) if row.get("is_omp")]
+
+
+def candidate_for(probe, target):
+    if not target:
+        return None
+    matches = [row for row in available_candidates(probe) if target in {
+        row.get("target"), row.get("pane_id"), row.get("block_id"), row.get("name"), row.get("qualified_target"),
+        row.get("window_id") if row.get("tab_index") == "1" else None}]
+    return matches[0] if len(matches) == 1 else None
 
 
 def record_binding(
@@ -142,7 +158,30 @@ def probe_herdr(cwd: Optional[str] = None, explicit: bool = False) -> Dict[str, 
             "reason": (err_a or err_p or "herdr list failed").strip(),
         }
 
-    candidates = parse_herdr_candidates(out_a, out_p, cwd=cwd)
+    caller = os.environ.get("HERDR_PANE_ID")
+    candidates = [row for row in parse_herdr_candidates(out_a, out_p, cwd=cwd)
+                  if row["pane_id"] != caller and row["target"] != caller]
+    tracked = {row["pane_id"] for row in candidates if row["tracked"] and row["is_omp"]}
+    confirmed = []
+    legacy_safe = True if caller else None
+    for row in candidates:
+        tracked_omp = row["tracked"] and row["is_omp"]
+        if not re.fullmatch(HERDR_PANE_ID, row["pane_id"]) or (not tracked_omp and row["pane_id"] in tracked):
+            continue
+        proc, supported = (None, False) if tracked_omp and "raw" in row else herdr_omp_process(herdr_bin, row["pane_id"])
+        if proc:
+            row.update(pid=proc["pid"], cwd=proc["cwd"] or row["cwd"], is_omp=True, tracked=tracked_omp,
+                       session_id=(row.get("session_id") if tracked_omp else None) or proc["launch_session_id"])
+            if not tracked_omp:
+                row["target"] = row["pane_id"]
+            confirmed.append(row)
+        elif tracked_omp and not supported:
+            # A legacy tracker without process-info cannot disambiguate its caller.
+            if legacy_safe is None:
+                legacy_safe = not caller_may_be_omp()
+            if legacy_safe:
+                confirmed.append(row)
+    candidates = confirmed
     return {
         "backend": "herdr",
         "available": True,
@@ -154,13 +193,14 @@ def probe_herdr(cwd: Optional[str] = None, explicit: bool = False) -> Dict[str, 
 
 def parse_herdr_candidates(agent_out: str, pane_out: str, cwd: Optional[str] = None) -> List[Dict[str, Any]]:
     candidates: List[Dict[str, Any]] = []
-    seen_targets: set = set()
+    seen_targets = set()
 
     def add_item(item: Dict[str, Any]) -> None:
         target = str(item.get("target") or "")
-        if not target or target in seen_targets:
+        key = (item["tracked"], item.get("pane_id") or target)
+        if not target or key in seen_targets:
             return
-        seen_targets.add(target)
+        seen_targets.add(key)
         candidates.append(item)
 
     # Try JSON first for agent list
@@ -194,11 +234,11 @@ def parse_herdr_candidates(agent_out: str, pane_out: str, cwd: Optional[str] = N
                     pane_id = str(r.get("pane_id") or r.get("paneId") or r.get("id") or "")
                     name = str(r.get("name") or r.get("agent_name") or "")
                     agent_kind = str(r.get("agent") or r.get("kind") or r.get("program") or r.get("title") or "")
-                    status = str(r.get("status") or r.get("state") or "")
+                    status = str(r.get("agent_status") or r.get("status") or r.get("state") or "")
                     item_cwd = str(r.get("cwd") or "")
                     target = name or pane_id
-                    is_omp = "omp" in f"{name} {agent_kind} {r}".lower()
-                    score = (10 if is_omp else 0) + (5 if cwd and item_cwd == cwd else 0) + (3 if kind == "agent" else 0)
+                    is_omp = bool(launcher("omp", agent_kind))
+                    score = (10 if is_omp else 0) + (5 if same_cwd(cwd, item_cwd) else 0) + (3 if kind == "agent" else 0)
                     add_item({
                         "target": target,
                         "pane_id": pane_id,
@@ -206,7 +246,9 @@ def parse_herdr_candidates(agent_out: str, pane_out: str, cwd: Optional[str] = N
                         "kind": agent_kind or kind,
                         "status": status,
                         "cwd": item_cwd,
+                        "session_id": r.get("agent_session_id") if kind == "agent" else None,
                         "is_omp": is_omp,
+                        "tracked": kind == "agent",
                         "score": score,
                     })
                 continue
@@ -224,7 +266,7 @@ def parse_herdr_candidates(agent_out: str, pane_out: str, cwd: Optional[str] = N
             target = pane_id or (tokens[0] if tokens else "")
             if not target:
                 continue
-            is_omp = "omp" in line_s.lower()
+            is_omp = any(token.casefold() == "omp" for token in tokens)
             status_m = re.search(r"\b(idle|working|blocked|done|unknown)\b", line_s.lower())
             add_item({
                 "target": target,
@@ -235,11 +277,53 @@ def parse_herdr_candidates(agent_out: str, pane_out: str, cwd: Optional[str] = N
                 "cwd": "",
                 "raw": line_s,
                 "is_omp": is_omp,
+                "tracked": kind == "agent",
                 "score": (10 if is_omp else 0) + (3 if kind == "agent" else 0),
             })
 
     candidates.sort(key=lambda c: c.get("score", 0), reverse=True)
     return candidates
+
+
+def caller_may_be_omp():
+    processes, warnings = scan_processes("omp")
+    return bool(warnings or any(row["caller"] for row in processes))
+
+
+def herdr_omp_process(binary, pane_id):
+    if pane_id == os.environ.get("HERDR_PANE_ID"):
+        return None, True
+    rc, out, err = run_cmd([binary, "pane", "process-info", "--pane", pane_id], timeout=3)
+    data, supported = terminal_process_json(rc, out, err)
+    result = data.get("result", data)
+    info = result.get("process_info", result) if isinstance(result, dict) else {}
+    rows = (info.get("foreground_processes") or []) if isinstance(info, dict) else []
+    callers = caller_pids() if rows else ()
+    proc = next((p for row in rows if isinstance(row, dict) and (p := identify("omp", row))
+                 and p["kind"] == "tui" and p["pid"] and not p["caller"] and p["pid"] not in callers), None)
+    return proc, supported
+
+
+def untracked_herdr_send(binary, row, text, press_enter, wait):
+    target = row["target"]
+
+    def still_omp():
+        proc, _ = herdr_omp_process(binary, target)
+        return bool(proc and proc["pid"] == row["pid"])
+
+    if wait or not still_omp():
+        return {"ok": False, "error": "--wait needs a tracked agent, or the foreground OMP changed."}
+    rc, out, err = run_cmd([binary, "pane", "send-text", target, text], timeout=8)
+    if rc:
+        return {"ok": False, "error": (err or out or "Herdr paste failed").strip(), "delivery_unknown": True}
+    if not press_enter:
+        return {"ok": True, "method": "pane send-text", "submitted": False}
+    time.sleep(0.12)
+    if not still_omp():
+        return {"ok": False, "error": "Foreground OMP changed after paste; Enter was not sent.", "submitted": False}
+    rc, out, err = run_cmd([binary, "pane", "send-keys", target, "Enter"], timeout=5)
+    return ({"ok": False, "error": (err or out or "Herdr Enter failed").strip(), "delivery_unknown": True} if rc
+            else {"ok": True, "method": "pane send-text+keys", "submitted": True})
 
 
 def herdr_read_screen(herdr_bin: str, target: str, lines: int) -> Tuple[bool, str]:
@@ -259,6 +343,7 @@ def herdr_send(
     wait: bool = False,
     timeout_ms: int = 120000,
     force: bool = False,
+    still_omp=None,
 ) -> Dict[str, Any]:
     if not force:
         rc_g, out_g, _ = run_cmd([herdr_bin, "agent", "get", target], timeout=5)
@@ -270,6 +355,8 @@ def herdr_send(
                 "error": "Target Herdr agent is currently in 'blocked' state (approval/question dialog open). Resolve it or pass --force.",
             }
 
+    if still_omp and not still_omp():
+        return {"ok": False, "backend": "herdr", "target": target, "error": "Foreground Herdr OMP changed. Discover again."}
     cmd = [herdr_bin, "agent", "prompt", target, text]
     if wait:
         cmd.extend(["--wait", "--timeout", str(timeout_ms)])
@@ -277,10 +364,15 @@ def herdr_send(
     if rc == 0:
         return {"ok": True, "backend": "herdr", "target": target, "method": "agent prompt", "stdout": out.strip()}
 
-    # If target is a raw pane without agent tracking, advise or fallback only if --force
-    if force and re.fullmatch(HERDR_PANE_ID, target):
+    # Preserve the explicit raw-pane override for a legacy tracker that reports it untracked.
+    if force and re.fullmatch(HERDR_PANE_ID, target) and "untracked" in (err or out).casefold():
+        if (still_omp and not still_omp()) or (not still_omp and caller_may_be_omp()):
+            return {"ok": False, "backend": "herdr", "target": target, "error": "Cannot verify foreground OMP."}
         rc_t, _, err_t = run_cmd([herdr_bin, "pane", "send-text", target, text], timeout=8)
         if rc_t == 0:
+            if still_omp and not still_omp():
+                return {"ok": False, "backend": "herdr", "target": target,
+                        "error": "Foreground OMP changed after paste; Enter was not sent.", "submitted": False}
             rc_k, _, err_k = run_cmd([herdr_bin, "pane", "send-keys", target, "Enter"], timeout=5)
             if rc_k == 0:
                 return {"ok": True, "backend": "herdr", "target": target, "method": "pane send-text+keys"}
@@ -314,6 +406,18 @@ def probe_tern(cwd: Optional[str] = None) -> Dict[str, Any]:
         return {"backend": "tern", "available": True, "binary": tern_bin, "candidates": [], "raw": out[:500]}
 
     candidates = extract_tern_candidates(parsed, cwd=cwd)
+    legacy_safe = None
+    for candidate in candidates:
+        proc, supported = tern_omp_process(tern_bin, candidate["qualified_target"])
+        if supported:
+            candidate["is_omp"] = bool(proc)
+            if proc:
+                candidate.update(pid=proc["pid"], cwd=proc["cwd"] or candidate["cwd"],
+                                 target=candidate["qualified_target"], session_id=proc["launch_session_id"])
+        elif candidate["is_omp"]:
+            if legacy_safe is None:
+                legacy_safe = not caller_may_be_omp()
+            candidate["is_omp"] = legacy_safe
     return {
         "backend": "tern",
         "available": True,
@@ -325,6 +429,8 @@ def probe_tern(cwd: Optional[str] = None) -> Dict[str, Any]:
 
 def extract_tern_candidates(node: Any, cwd: Optional[str] = None, ctx_session: str = "") -> List[Dict[str, Any]]:
     results: List[Dict[str, Any]] = []
+    declared = node.get("caller_pane") if isinstance(node, dict) else None
+    callers = {str(value) for value in (os.environ.get("TERN_PANE"), declared) if value is not None}
 
     def walk(obj: Any, session_name: str, tab_title: str) -> None:
         if isinstance(obj, list):
@@ -347,20 +453,20 @@ def extract_tern_candidates(node: Any, cwd: Optional[str] = None, ctx_session: s
                 walk(obj[child_key], cur_session, tname)
 
         # Leaf block / pane check (skip containers, exited blocks, and the calling pane)
-        bid = obj.get("id") or obj.get("block_id") or obj.get("pane_id")
+        bid = next((obj[k] for k in ("id", "block_id", "pane_id") if obj.get(k) is not None), None)
         is_container = any(k in obj for k in ("tabs", "windows", "sessions", "panes", "blocks", "children"))
         is_leaf = bid is not None and not is_container
-        if is_leaf and obj.get("exited") is None:
+        exited = obj.get("exited")
+        if is_leaf and (exited is None or exited is False) and obj.get("live") is not False:
             bid_str = str(bid)
-            caller_pane = os.environ.get("TERN_PANE", "")
-            if caller_pane and bid_str == caller_pane:
+            target = f"{cur_session}/{bid_str}" if cur_session and "/" not in bid_str else bid_str
+            if bid_str.startswith("-") or target.startswith("-") or bid_str in callers or target in callers or obj.get("caller"):
                 return
             title = str(obj.get("title") or obj.get("label") or "")
             prog = str(obj.get("program") or obj.get("command") or obj.get("process") or obj.get("kind") or "")
             bcwd = str(obj.get("cwd") or obj.get("dir") or "")
-            is_omp = "omp" in f"{title} {prog} {obj.get('kind', '')}".lower()
-            score = (10 if is_omp else 0) + (5 if cwd and bcwd == cwd else 0) + (1 if obj.get("focused") else 0)
-            target = f"{cur_session}/{bid_str}" if cur_session and "/" not in bid_str else bid_str
+            is_omp = bool(launcher("omp", prog))  # Compatibility with older Tern ls-only output.
+            score = (10 if is_omp else 0) + (5 if same_cwd(cwd, bcwd) else 0) + (1 if obj.get("focused") else 0)
             results.append({
                 "target": bid_str,
                 "qualified_target": target,
@@ -370,6 +476,7 @@ def extract_tern_candidates(node: Any, cwd: Optional[str] = None, ctx_session: s
                 "program": prog,
                 "cwd": bcwd,
                 "focused": bool(obj.get("focused")),
+                "block_id": bid_str,
                 "is_omp": is_omp,
                 "score": score,
             })
@@ -377,6 +484,30 @@ def extract_tern_candidates(node: Any, cwd: Optional[str] = None, ctx_session: s
     walk(node, ctx_session, "")
     results.sort(key=lambda c: c.get("score", 0), reverse=True)
     return results
+
+
+def terminal_process_json(rc, out, err):
+    if rc:
+        # Older releases can lack the process command entirely.
+        return {}, not re.search(r"(?:unknown|unrecognized|unexpected).*(command|argument|process)", err, re.I)
+    if not out.strip():
+        return {}, False
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return {}, True
+    return (data if isinstance(data, dict) else {}), True
+
+
+def tern_omp_process(binary, target):
+    rc, out, err = run_cmd([binary, "process", target, "--json"], timeout=3)
+    data, supported = terminal_process_json(rc, out, err)
+    result = data.get("result", data)
+    row = result.get("foreground") if isinstance(result, dict) else None
+    proc = identify("omp", row) if isinstance(row, dict) else None
+    confirmed = (proc and proc["kind"] == "tui" and proc["pid"] and not proc["caller"]
+                 and proc["pid"] not in caller_pids())
+    return (proc if confirmed else None), supported
 
 
 def tern_read_screen(tern_bin: str, target: str, lines: int) -> Tuple[bool, str]:
@@ -389,12 +520,16 @@ def tern_read_screen(tern_bin: str, target: str, lines: int) -> Tuple[bool, str]
     return True, "\n".join(split_lines[-lines:])
 
 
-def tern_send(tern_bin: str, target: str, text: str, press_enter: bool = True) -> Dict[str, Any]:
+def tern_send(tern_bin: str, target: str, text: str, press_enter: bool = True, still_omp=None) -> Dict[str, Any]:
+    if still_omp and not still_omp():
+        return {"ok": False, "error": "Foreground Tern OMP changed. Discover again."}
     rc, out, err = run_cmd([tern_bin, "send", target, "paste", text], timeout=10)
     if rc != 0:
         return {"ok": False, "backend": "tern", "target": target, "error": (err or out or "tern send paste failed").strip()}
     if press_enter:
         time.sleep(0.12)
+        if still_omp and not still_omp():
+            return {"ok": False, "error": "Foreground Tern OMP changed after paste; Enter was not sent.", "submitted": False}
         rc_k, out_k, err_k = run_cmd([tern_bin, "send", target, "keys", "Enter"], timeout=5)
         if rc_k != 0:
             return {"ok": False, "backend": "tern", "target": target, "error": (err_k or out_k or "tern send keys Enter failed").strip()}
@@ -473,15 +608,16 @@ def probe_terminal_app() -> Dict[str, Any]:
         return {"backend": "terminal-app", "available": False, "reason": "Terminal.app is not running"}
 
     candidates: List[Dict[str, Any]] = []
+    callers = caller_ttys()
     for line in s.splitlines():
         parts = line.split("\t")
         if len(parts) < 7:
             continue
         wid, tidx, wfront, tsel, ttty, tprocs, tname = parts[:7]
+        if not wid.isdecimal() or not tidx.isdecimal() or ttty.removeprefix("/dev/") in callers:
+            continue
         target = f"{wid}:{tidx}"
-        proc_lower = tprocs.lower()
-        name_lower = tname.lower()
-        is_omp = "omp" in proc_lower or "omp" in name_lower or ("bun" in proc_lower and "zsh" in proc_lower)
+        is_omp = any(launcher("omp", proc.strip()) for proc in tprocs.split(","))
         score = (10 if is_omp else 0) + (2 if tsel == "true" else 0) + (1 if wfront == "true" else 0)
         candidates.append({
             "target": target,
@@ -506,14 +642,21 @@ def parse_terminal_target(target: str) -> Tuple[str, str]:
     return target.strip(), "1"
 
 
-def terminal_app_read_screen(target: str, lines: int) -> Tuple[bool, str]:
+def terminal_tab_guard(window, tab, tty):
+    if not tty:
+        return ""
+    return f'  if (tty of tab {tab} of window id {window}) is not {json.dumps(tty)} then error "Selected tab changed"\n'
+
+
+def terminal_app_read_screen(target: str, lines: int, tty: str = "") -> Tuple[bool, str]:
     osascript = resolve_bin("osascript")
     if not osascript:
         return False, "osascript not found"
     wid, tidx = parse_terminal_target(target)
     script = (
         'tell application "Terminal"\n'
-        f'  set c to contents of tab {tidx} of window id {wid}\n'
+        + terminal_tab_guard(wid, tidx, tty)
+        + f'  set c to contents of tab {tidx} of window id {wid}\n'
         '  return c\n'
         'end tell'
     )
@@ -528,11 +671,13 @@ def terminal_app_send(
     text: str,
     session_id: Optional[str] = None,
     prefer_paste: bool = True,
+    tty: str = "",
 ) -> Dict[str, Any]:
     osascript = resolve_bin("osascript")
     if not osascript:
         return {"ok": False, "backend": "terminal-app", "target": target, "error": "osascript not found"}
     wid, tidx = parse_terminal_target(target)
+    guard = terminal_tab_guard(wid, tidx, tty)
     handoff_path = write_handoff_file(text, session_id=session_id)
 
     # Single-line short prompts can go straight into `do script` on the target tab
@@ -540,7 +685,8 @@ def terminal_app_send(
         escaped = text.replace("\\", "\\\\").replace('"', '\\"')
         script = (
             'tell application "Terminal"\n'
-            f'  do script "{escaped}" in tab {tidx} of window id {wid}\n'
+            + guard
+            + f'  do script "{escaped}" in tab {tidx} of window id {wid}\n'
             'end tell'
         )
         rc, _, err = run_cmd([osascript, "-e", script], timeout=8)
@@ -554,7 +700,8 @@ def terminal_app_send(
         if copied:
             paste_script = (
                 'tell application "Terminal"\n'
-                '  activate\n'
+                + guard
+                + '  activate\n'
                 f'  set index of window id {wid} to 1\n'
                 f'  set selected of tab {tidx} of window id {wid} to true\n'
                 'end tell\n'
@@ -574,7 +721,8 @@ def terminal_app_send(
     escaped_ptr = pointer_msg.replace("\\", "\\\\").replace('"', '\\"')
     fallback_script = (
         'tell application "Terminal"\n'
-        f'  do script "{escaped_ptr}" in tab {tidx} of window id {wid}\n'
+        + guard
+        + f'  do script "{escaped_ptr}" in tab {tidx} of window id {wid}\n'
         'end tell'
     )
     rc_f, _, err_f = run_cmd([osascript, "-e", fallback_script], timeout=8)
@@ -598,7 +746,8 @@ def probe_omp_resume(session_id: Optional[str] = None) -> Dict[str, Any]:
     if not omp_bin:
         return {"backend": "omp-resume", "available": False, "reason": "omp binary not found"}
     if not session_id:
-        return {"backend": "omp-resume", "available": True, "binary": omp_bin, "lease": "unknown", "note": "Pass --session-id to check lease"}
+        return {"backend": "omp-resume", "available": False, "binary": omp_bin, "lease": "unknown",
+                "reason": "Pass --session-id to check the session lease."}
 
     rc, out, err = run_cmd([omp_bin, "session", "lease", "--json", "--", session_id], timeout=5)
     if rc != 0:
@@ -614,7 +763,11 @@ def probe_omp_resume(session_id: Optional[str] = None) -> Dict[str, Any]:
     except json.JSONDecodeError:
         return {"backend": "omp-resume", "available": False, "binary": omp_bin, "lease": "unknown", "reason": out.strip()}
 
-    held = [str(x) for x in data.get("held", [])]
+    if (not isinstance(data, dict) or not isinstance(data.get("held"), list)
+            or not isinstance(data.get("unknown"), list) or session_id in data["unknown"]):
+        return {"backend": "omp-resume", "available": False, "binary": omp_bin, "lease": "unknown",
+                "reason": "Session lease is unknown. Use a confirmed live pane or clipboard."}
+    held = [str(x) for x in data["held"]]
     if session_id in held:
         return {
             "backend": "omp-resume",
@@ -631,8 +784,12 @@ def omp_resume_send(omp_bin: str, session_id: str, text: str, cwd: Optional[str]
     if not session_id:
         return {"ok": False, "backend": "omp-resume", "error": "--session-id is required for omp-resume"}
     probe = probe_omp_resume(session_id)
-    if probe.get("blocked_by_lease") and not allow_fork:
-        return {"ok": False, "backend": "omp-resume", "target": session_id, "error": probe["reason"]}
+    if not probe.get("available"):
+        if not (probe.get("blocked_by_lease") and allow_fork):
+            return {"ok": False, "backend": "omp-resume", "target": session_id, "error": probe["reason"]}
+        if caller_may_be_omp():
+            return {"ok": False, "backend": "omp-resume", "target": session_id,
+                    "error": "Cannot override a lease when the caller may itself own the OMP session."}
 
     cmd = [omp_bin, "-p", "--resume", session_id]
     if cwd and os.path.isdir(cwd):
@@ -667,29 +824,39 @@ def discover_all(
     binding = state.get("session_bindings", {}).get(session_id or "") if session_id else None
     last_backend = state.get("last_backend")
 
-    # An explicit discovery request can prefer a backend without changing read/send target selection.
+    # Empty or mismatched live probes never outrank another terminal with an OMP pane.
     preferred_backend = explicit_backend if prefer_explicit else None
     bound_backend = binding.get("backend") if isinstance(binding, dict) else None
-    ranked: List[str] = []
-    for b in (preferred_backend, bound_backend, last_backend, *SUPPORTED_BACKENDS):
-        if b in probes and b not in ranked and probes[b].get("available"):
-            ranked.append(b)
+    for b in LIVE_BACKENDS:
+        matching = available_candidates(probes[b])
+        if session_id:
+            matching = [row for row in matching if not row.get("session_id") or row["session_id"] == session_id]
+        if cwd:
+            matching = [row for row in matching if not row.get("cwd") or same_cwd(cwd, row["cwd"])]
+        probes[b]["candidates"] = matching
+    live_order = dict.fromkeys(b for b in (preferred_backend, bound_backend, last_backend, *LIVE_BACKENDS)
+                               if b in LIVE_BACKENDS and probes[b]["candidates"])
+    ranked: List[str] = list(live_order)
+    for b in (preferred_backend, *SUPPORTED_BACKENDS[3:]):
+        if b in SUPPORTED_BACKENDS[3:] and b not in ranked and probes[b].get("available"):
+            if b == preferred_backend:
+                ranked.insert(0, b)
+            else:
+                ranked.append(b)
 
     recommended_backend = ranked[0] if ranked else "clipboard"
-    recommended_target = None
+    recommended_target = session_id if recommended_backend == "omp-resume" else None
     ambiguous_targets = False
     cands = probes[recommended_backend].get("candidates") or []
     cand_targets = {c.get("target") for c in cands if c.get("target")}
 
-    if isinstance(binding, dict) and binding.get("backend") == recommended_backend and binding.get("target"):
-        bt = binding["target"]
-        if not cand_targets or bt in cand_targets:
-            recommended_target = bt
+    if isinstance(binding, dict) and binding.get("backend") == recommended_backend and binding.get("target") in cand_targets:
+        recommended_target = binding["target"]
 
     if not recommended_target and cands:
         omp_cands = [c for c in cands if c.get("is_omp")]
         if cwd:
-            cwd_omp = [c for c in omp_cands if c.get("cwd") == cwd]
+            cwd_omp = [c for c in omp_cands if same_cwd(c.get("cwd"), cwd)]
             if len(cwd_omp) == 1:
                 recommended_target = cwd_omp[0].get("target")
             elif len(cwd_omp) > 1:
@@ -755,6 +922,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_read.add_argument("--backend", choices=("herdr", "tern", "terminal-app"), default="", help="Backend (default: remembered/auto)")
     p_read.add_argument("--target", default="", help="Pane/block/window:tab ID")
     p_read.add_argument("--session-id", default="", help="Optional session ID for target lookup")
+    p_read.add_argument("--cwd", default="", help="Working directory hint")
     p_read.add_argument("--lines", type=int, default=120, help="Trailing lines to return")
 
     p_send = sub.add_parser("send", help="Dispatch a confirmed spec/prompt to omp")
@@ -809,31 +977,39 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     if args.cmd == "read-screen":
-        info = discover_all(session_id=args.session_id or None, explicit_backend=args.backend)
-        backend = args.backend or info["recommended_backend"]
-        if backend not in ("herdr", "tern", "terminal-app"):
-            for alt in ("herdr", "tern", "terminal-app"):
-                if info["probes"][alt].get("available"):
-                    backend = alt
-                    break
-        if backend not in ("herdr", "tern", "terminal-app") or not info["probes"][backend].get("available"):
-            print(f"No live screen-readable backend available (selected: {backend})", file=sys.stderr)
+        info = discover_all(session_id=args.session_id or None, cwd=args.cwd or None, explicit_backend=args.backend,
+                            prefer_explicit=True)
+        backend = args.backend or next((name for name in info["available_order"] if name in LIVE_BACKENDS), "")
+        if backend not in LIVE_BACKENDS:
+            print("No live screen-readable OMP pane available.", file=sys.stderr)
             return 2
-
-        target = args.target or (info["recommended_target"] if backend == info["recommended_backend"] else "")
-        if not target:
-            cands = info["probes"][backend].get("candidates") or []
-            if not cands:
-                print(f"No candidates found for backend {backend}", file=sys.stderr)
+        probe = info["probes"][backend]
+        target = args.target or (info["recommended_target"] if not info["ambiguous_targets"] else None)
+        row = candidate_for(probe, target)
+        if not row:
+            print(f"No matching non-caller OMP target for {backend}; discover and pass --target.", file=sys.stderr)
+            return 2
+        if backend == "herdr" and row.get("pid"):
+            proc, _ = herdr_omp_process(probe["binary"], row["pane_id"])
+            if not proc or proc["pid"] != row["pid"]:
+                print("Foreground Herdr OMP changed. Discover again.", file=sys.stderr)
                 return 2
-            target = str(cands[0]["target"])
-
         if backend == "herdr":
-            ok, out = herdr_read_screen(info["probes"]["herdr"]["binary"], target, args.lines)
+            if row["tracked"]:
+                ok, out = herdr_read_screen(probe["binary"], row["pane_id"] if row.get("pid") else target, args.lines)
+            else:
+                rc, out, err = run_cmd([probe["binary"], "pane", "read", row["pane_id"], "--source",
+                                        "recent", "--lines", str(args.lines)], timeout=6)
+                ok, out = rc == 0, out if rc == 0 else err
         elif backend == "tern":
-            ok, out = tern_read_screen(info["probes"]["tern"]["binary"], target, args.lines)
+            target = row["target"]
+            proc, _ = tern_omp_process(probe["binary"], target) if row.get("pid") else (None, False)
+            if row.get("pid") and (not proc or proc["pid"] != row["pid"]):
+                print("Foreground Tern OMP changed. Discover again.", file=sys.stderr)
+                return 2
+            ok, out = tern_read_screen(probe["binary"], target, args.lines)
         else:
-            ok, out = terminal_app_read_screen(target, args.lines)
+            ok, out = terminal_app_read_screen(row["target"], args.lines, row["tty"])
 
         if not ok:
             print(f"read-screen error ({backend}:{target}): {out}", file=sys.stderr)
@@ -842,6 +1018,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     if args.cmd == "send":
+        if args.backend == "omp-resume" and args.target:
+            if args.session_id and args.target != args.session_id:
+                message = "Headless OMP requires the same --session-id and --target."
+                print(json.dumps({"ok": False, "error": message}) if args.json else message, file=sys.stderr)
+                return 2
+            args.session_id = args.target
         try:
             text = read_spec_input(args).strip()
         except Exception as exc:
@@ -854,7 +1036,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         info = discover_all(session_id=args.session_id or None, cwd=args.cwd or None, explicit_backend=args.backend)
         backend = args.backend or info["recommended_backend"]
         probe = info["probes"].get(backend, {})
-        if not probe.get("available") and not (backend == "omp-resume" and args.allow_fork and probe.get("binary")):
+        if not probe.get("available") and not (backend == "omp-resume" and args.allow_fork and probe.get("blocked_by_lease")):
             out_err = {
                 "ok": False,
                 "backend": backend,
@@ -865,20 +1047,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 2
 
         target = args.target
-        if not target:
-            if backend == info["recommended_backend"] and info.get("recommended_target"):
-                target = str(info["recommended_target"])
-            elif backend == "omp-resume":
-                target = args.session_id
-            else:
-                cands = probe.get("candidates") or []
-                if len(cands) > 1 and not any(c.get("is_omp") for c in cands):
-                    # Ambiguous targets when none clearly identifies omp
-                    payload = {"ok": False, "backend": backend, "error": "Multiple candidate targets found; specify --target.", "candidates": cands[:10]}
-                    print(json.dumps(payload, ensure_ascii=False, indent=2), file=sys.stderr)
-                    return 2
-                if cands:
-                    target = str(cands[0]["target"])
+        row = None
+        if backend in LIVE_BACKENDS:
+            if not target:
+                candidates = probe.get("candidates") or []
+                if backend == info["recommended_backend"] and not info["ambiguous_targets"]:
+                    target = info["recommended_target"]
+                elif len(candidates) == 1:
+                    target = candidates[0]["target"]
+            row = candidate_for(probe, target)
+            if not row:
+                message = "No unique non-caller OMP pane matches; discover again and specify --target."
+                print(json.dumps({"ok": False, "backend": backend, "error": message}) if args.json else message, file=sys.stderr)
+                return 2
+            if backend in {"tern", "terminal-app"}:
+                target = row["target"]
+        elif not target:
+            target = args.session_id if backend == "omp-resume" else "clipboard"
 
         if args.dry_run:
             plan = {
@@ -893,20 +1078,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 0
 
         if backend == "herdr":
-            if not target:
-                print("ERROR: No target pane/agent found in Herdr.", file=sys.stderr)
-                return 2
-            res = herdr_send(probe["binary"], target, text, wait=args.wait, timeout_ms=args.timeout_ms, force=args.force)
+            if row["tracked"]:
+                def still_omp():
+                    proc, _ = herdr_omp_process(probe["binary"], row["pane_id"])
+                    return bool(proc and proc["pid"] == row["pid"])
+
+                pane = row["pane_id"] if row.get("pid") else target
+                res = herdr_send(probe["binary"], pane, text, wait=args.wait, timeout_ms=args.timeout_ms,
+                                 force=args.force, still_omp=still_omp if row.get("pid") else None)
+                res["target"] = target
+            else:
+                res = untracked_herdr_send(probe["binary"], row, text, not args.no_enter, args.wait)
+                res.update(backend=backend, target=row["target"])
         elif backend == "tern":
-            if not target:
-                print("ERROR: No target block found in Tern.", file=sys.stderr)
-                return 2
-            res = tern_send(probe["binary"], target, text, press_enter=not args.no_enter)
+            def still_omp():
+                proc, _ = tern_omp_process(probe["binary"], target)
+                return bool(proc and proc["pid"] == row["pid"])
+
+            res = tern_send(probe["binary"], target, text, press_enter=not args.no_enter,
+                            still_omp=still_omp if row.get("pid") else None)
         elif backend == "terminal-app":
-            if not target:
-                print("ERROR: No target tab found in Terminal.app.", file=sys.stderr)
-                return 2
-            res = terminal_app_send(target, text, session_id=args.session_id or None, prefer_paste=not args.no_paste)
+            res = terminal_app_send(target, text, session_id=args.session_id or None, prefer_paste=not args.no_paste,
+                                    tty=row["tty"])
         elif backend == "omp-resume":
             res = omp_resume_send(probe["binary"], target or args.session_id, text, cwd=args.cwd or None, allow_fork=args.allow_fork)
         else:

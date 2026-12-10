@@ -1,4 +1,4 @@
-"""GeminiTranslator's shared state file; OMP keeps its original top-level keys."""
+"""Shared bridge state; OMP retains its original top-level keys."""
 
 from __future__ import annotations
 
@@ -85,3 +85,29 @@ def update_state():
         state = load_state()
         yield state
         save_state(state)
+
+
+def mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
+def scoped_state(namespace, scope):
+    saved = mapping(mapping(load_state().get(namespace)).get(str(scope)))
+    return {**empty_state(), **saved, "session_bindings": mapping(saved.get("session_bindings"))}
+
+
+def record_scoped_binding(namespace, scope, backend, target, session_id, cwd):
+    with update_state() as state:
+        scopes = mapping(state.get(namespace))
+        state[namespace] = scopes
+        saved = mapping(scopes.get(str(scope)))
+        scopes[str(scope)] = saved
+        ts = now_iso()
+        saved.update(last_backend=backend, last_target=target, updated_at=ts)
+        if cwd:
+            saved["last_cwd"] = cwd
+        if session_id:
+            saved["last_session_id"] = session_id
+            bindings = mapping(saved.get("session_bindings"))
+            saved["session_bindings"] = bindings
+            bindings[session_id] = dict(backend=backend, target=target, cwd=cwd, updated_at=ts)

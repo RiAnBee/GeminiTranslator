@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 (2026-12-10)
+
+- Added Pi and OpenCode 2.x as translator hosts and CLI executors, and OMP as a translator host. Retained explicit `发送！` approval across native questions and Pi's plain-text confirmation.
+- Added read-only Pi JSONL and OpenCode SQLite hydration, guarded headless resumes, live terminal routing, and independent bridge bindings. OpenCode Desktop and Web windows are not capture or dispatch targets.
+- Added `--also-pi` and `--also-opencode`. Pi adapters ignore ambient `PI_CODING_AGENT_DIR` so an OMP host cannot accidentally select the OMP session store.
+- Herdr remains optional across all executors. An empty or caller-only Herdr probe no longer shadows a matching Tern or Terminal.app pane.
+
 ## 0.3.0 (2026-12-10)
 
 - Added DeepSeek Harness (DSH Desktop App, Web UI, and CLI) as a translator host for `/gemitrans`. The send gate requires an explicit `发送！`; timed-out and skipped answers cannot approve dispatch.

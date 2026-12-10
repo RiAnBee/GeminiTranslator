@@ -147,6 +147,7 @@ class ExternalHerdrTests(unittest.TestCase):
         }
         self.enter(mock.patch.dict(os.environ, {"HOME": str(root), "XDG_CONFIG_HOME": str(root / "config")}, clear=True))
         self.enter(mock.patch.object(omp_bridge, "resolve_bin", side_effect=lambda name, *_: name if name == "herdr" else None))
+        self.enter(mock.patch.object(omp_bridge, "scan_processes", return_value=([], [])))
         self.run = self.enter(mock.patch.object(omp_bridge, "run_cmd", side_effect=self.mock_herdr))
 
     def enter(self, patch):

@@ -41,6 +41,7 @@ End your response with 3 concise bullets:
 - **Pin negative boundaries**: GPT-6.x loves unrequested abstraction or reformatting surrounding code. Explicitly state what NOT to refactor.
 - **Carry context forward**: If the executor already tried Approach A and failed (observed during hydration), explicitly state `"Approach A already failed because X; do not retry A."`
 - **Language**: Write the Spec in clear technical English or crisp Chinese matching the codebase/session language (English specs with exact identifiers/paths often reduce ambiguity on code-heavy GPT-6.x tasks, while preserving Chinese domain terms literally in quotes).
+- **Name the execution boundary**: Record the selected executor and session, not just the translator host or model. A headless dispatch returns in the bridge rather than an open pane. No dispatch until the user approves the current Spec and exact target with `发送！`.
 
 ---
 
@@ -54,6 +55,7 @@ When translating GPT's output back to the user ("中译中"), strip away defensi
    - 把 GPT 的长篇抽象描述（如架构术语、类型推导、多轮自言自语）转成具体的**“哪个文件、改了什么逻辑、为什么这么改”**。
 3. **Spec 对账与风险审计**：
    - 对照上一版 Spec 逐条核对：
+     - 是否只读到了存档、旧版本或共享数据库？能否从已确认的 CLI 窗格核对当前输出？
      - 要求的验证命令到底跑了没有？（区分“真跑了全过”与“只跑了部分/仅静态检查”）
      - 有没有擅自扩大改动范围或引入未商量过的假设？
 4. **下一步建议（选择题）**：

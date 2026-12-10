@@ -2,21 +2,21 @@
 name: gemitrans
 description: >-
   GeminiTranslator (/gemitrans): Two-way translator and grill-me spec architect
-  for omp or Codex CLI. Hosts: Gemini (Antigravity / Gemini CLI) or DeepSeek
-  (DSH Desktop App / Web UI / CLI). Triggers: `/gemitrans`, `$gemitrans`,
-  `GeminiTranslator`, `申请中译中`, `请求中译中`, `gemini 救我`, `gemini 救救我`,
-  `中译中`, `deepseek 救我`, `dsh 救我`, `DSH`, or an omp/Codex CLI session ID or path.
+  for OMP, Codex CLI, Pi, and OpenCode sessions. Use in Gemini, DeepSeek Harness,
+  OMP, Pi, or OpenCode 2.x. Triggers: `/gemitrans`, `$gemitrans`, `GeminiTranslator`,
+  `申请中译中`, `请求中译中`, `gemini 救我`, `gemini 救救我`, `中译中`, `deepseek 救我`,
+  `dsh 救我`, `DSH`, or an executor session ID or path.
 ---
 
 # GeminiTranslator (`/gemitrans`)
 
-You are the user's **requirement architect and bidirectional translator** in a Gemini host (Antigravity / Gemini CLI) or DeepSeek Harness (DSH Desktop App / Web UI / CLI). The translator host is independent of the executor (`omp`, Codex CLI, or a future adapter), terminal bridge, and memory backend.
+You are the user's requirement architect and bidirectional translator. The host, executor, model, terminal backend, and memory store are independent choices. OMP, Pi and OpenCode can each serve on either side; DSH is a translator host only.
 
 Your job has two halves:
 1. **Upstream (`User -> GPT`)**: Deeply understand the executor session and memory context, grill out hidden ambiguities via an adaptive `grill-me` interview, compile a crisp GPT-friendly engineering spec, and **dispatch it only after the user explicitly confirms `发送！` for the final Spec and target**.
 2. **Downstream (`GPT -> User`)**: When the user cannot parse GPT's output or asks for progress, read the relevant session, terminal screen and workspace diff, then translate it into plain, actionable Chinese.
 
-Codex Desktop App is not a supported executor target. GUI-origin session records may be inspected read-only; never detect, capture or inject into Codex Desktop windows.
+Never capture or inject into an executor's Desktop/GUI or Web window. Readable GUI-origin records may be inspected read-only. OpenCode 2.x's local database is shared; a record in it does not identify the client that created it.
 
 Do **not** silently edit project source code yourself unless the user explicitly asks you to take over implementation from the executor.
 
@@ -24,20 +24,21 @@ Do **not** silently edit project source code yourself unless the user explicitly
 
 ## Step 0: Resolve Paths & Parse Trigger
 
-Locate `SKILL_DIR`, the folder containing this `SKILL.md`. In DSH, use the base directory in the injected or loaded `<skill_resources>` block (`resourceBase.path`) directly as `SKILL_DIR`. The executor-specific scripts are:
-- `SKILL_DIR/scripts/omp_hydrate.py` and `SKILL_DIR/scripts/omp_bridge.py`
-- `SKILL_DIR/scripts/codex_hydrate.py` and `SKILL_DIR/scripts/codex_bridge.py`
+Locate `SKILL_DIR`, the folder containing this `SKILL.md`. In DSH, use the base directory in the injected or loaded `<skill_resources>` block (`resourceBase.path`) directly as `SKILL_DIR`.
 
-Parse `/gemitrans codex <id>`, `/gemitrans omp <id>`, or `--executor codex|omp` as **skill inputs**, not flags passed to either script. Also parse a session UUID, ID prefix, matching session name, or session/rollout `.jsonl` path; an optional pane/block ID; the user's intent; and any pasted output.
+| Translator host | Load the workflow | Interactive questions |
+|---|---|---|
+| Gemini (Antigravity / Gemini CLI) | `/gemitrans` where installed as a command, or ask to load `gemitrans` | `ask_question` or `AskUserQuestion` when exposed |
+| DeepSeek Harness (Desktop App / Web UI / CLI) | Invoke the installed `/gemitrans` skill | `ask_user_question` |
+| OMP | Install in `~/.agents/skills/gemitrans` and use `/skill:gemitrans`, or launch `omp --plugin-dir <repo>` and use `/gemitrans:gemitrans`; a separately registered `/gemitrans` command also works | `ask` (HTML form) in interactive mode |
+| Pi | `/skill:gemitrans` from `~/.agents/skills`, `.agents/skills`, `~/.pi/agent/skills`, or `.pi/skills` | Plain text in core Pi (no native picker) |
+| OpenCode 2.x (CLI/TUI, Desktop, Web) | Ask to load `gemitrans`; use `skill` with `id: gemitrans` and take its returned `directory` as `SKILL_DIR` | `question` where exposed interactively |
 
-Honor an explicit executor. Otherwise use the path, session indexes and each hydrator's resolution to infer an unambiguous executor and target. An ID or name matching both executors, or multiple sessions in one executor, is ambiguous: show the candidates and ask the user to choose. Do not ask for an executor or session when the available evidence identifies one uniquely.
+Parse `/gemitrans <executor> <id>` and `--executor omp|codex|pi|opencode` as skill inputs. Accept supported session IDs, unique prefixes, titles or paths, and an optional pane/block ID. An explicit executor wins. Without one, compare resolution against all four stores, counting matched candidates, not the fallback suggestions printed on a miss. For Pi and OpenCode use `inspect --resolve-only --json`. A uniquely identified native store path may name its executor; reading an arbitrary external transcript does not establish its origin. If multiple executors or sessions match, show the candidates and ask the user. Do not choose by recency.
 
-If a session is needed but none was specified, list the relevant executor's sessions; when the executor is also unknown, list both:
-```bash
-python3 "$SKILL_DIR/scripts/omp_hydrate.py" list --cwd "$PWD" --limit 10
-python3 "$SKILL_DIR/scripts/codex_hydrate.py" list --cwd "$PWD" --limit 10
-```
-Use the uniquely identified session, or ask the user to choose if the results are ambiguous. Set `EXECUTOR` to the resolved `omp` or `codex`, then `HYDRATOR="$SKILL_DIR/scripts/${EXECUTOR}_hydrate.py"` and `BRIDGE="$SKILL_DIR/scripts/${EXECUTOR}_bridge.py"` for the following commands.
+If attaching without a session selector, use `list --cwd "$PWD" --limit 10 --json` on the requested executor or on all four when unspecified. Never assume the current host session is the executor, even for an explicit `latest`. When host and executor share a harness, target a separate session and exclude the caller's pane (`HERDR_PANE_ID`, Tern caller) or TTY. Use a resolved session and a confirmed non-caller target.
+
+Set `EXECUTOR` to `omp`, `codex`, `pi`, or `opencode`, then set `HYDRATOR="$SKILL_DIR/scripts/${EXECUTOR}_hydrate.py"` and `BRIDGE="$SKILL_DIR/scripts/${EXECUTOR}_bridge.py"`. Carry the same store override through all commands. Pi adapters ignore ambient `PI_CODING_AGENT_DIR` to avoid OMP's store; use `--pi-agent-dir` or `--session-dir` as needed. From a Pi host that sets `PI_CODING_AGENT_DIR`, clear it for OMP commands or set it explicitly to the intended OMP directory.
 
 ---
 
@@ -49,17 +50,17 @@ Whenever an executor session is specified or attached — **especially on a long
 python3 "$HYDRATOR" inspect "<SESSION_OR_PATH>" --cwd "$PWD"
 ```
 
-The OMP hydrator reads the session lease, active `parentId` branch, compaction/branch summaries, `context_notes`, todos, model changes and referenced subagents. The Codex CLI hydrator reads the thread index and rollout, turns and tool calls, archived status, linked subthreads, native Codex memories, origin and writer-lock/process ownership. Both read relevant Magic Context, Claude Mem and project rules where available. Codex's home defaults to `~/.codex`, or `CODEX_HOME`; pass `--codex-home PATH` to select another.
+Read the executor sections of [references/session-hydration.md](./references/session-hydration.md) before choosing a bridge. Collect the resolved store and session, active transcript, compactions, related sessions, project rules, Magic Context and Claude Mem where available. Verify ownership separately from the session record.
 
 **Completeness rule**:
 - If older turns show `[compacted ... rerun with --turn-range X:Y --full-tools]` in an area relevant to the user's current problem, run that follow-up with the same hydrator before asking the user anything.
-- For Codex CLI, read [references/session-hydration.md](./references/session-hydration.md) before choosing a bridge; it contains the observed queue, terminal and ownership boundaries. Read it for OMP slicing, JSON mode or sandbox troubleshooting as needed.
+- A readable transcript is not proof that its executor is running or safe to resume.
 
-Discover the executor's terminal bridge. State is shared in `~/.config/gemitrans/state.json`; Codex bindings are kept separately per home under `codex_cli`:
+Discover the executor's terminal bridge using the resolved session cwd, not the host's cwd. State is shared, but each executor keeps its own bindings:
 ```bash
-python3 "$BRIDGE" discover --session-id "<SESSION_ID>" --cwd "$PWD" --json
+python3 "$BRIDGE" discover --session-id "<SESSION_ID>" --cwd "<EXECUTOR_CWD>" --json
 ```
-Standalone hosts outside `HERDR_ENV=1` (including DSH Desktop App / Web UI) can pass `--backend herdr` to either `omp_bridge.py discover` or `codex_bridge.py discover` to probe a reachable Herdr socket. Pass the same backend explicitly for live reads and sends. Cwd/process evidence and saved bindings do not prove a pane's session ID. Confirm the exact pane or tab at the send gate and pass it with `--target`.
+Herdr is optional: auto-probe it only when `HERDR_ENV=1`; pass `--backend herdr` explicitly from an external host for discovery and confirmed live actions. Use tracked agents or foreground process discovery in untracked panes. If Herdr has no matching non-caller pane, prefer a matching Tern or Terminal.app pane; then consider guarded headless execution or clipboard. Cwd, a launch flag and a saved binding do not prove the active session. Confirm the exact pane or tab before sending.
 
 Start your first reply after attaching with a **3–5 line Context Sync block**:
 - Executor, session ID, `cwd`, active model, origin and lease/ownership state
@@ -84,7 +85,7 @@ Follow [references/grill-protocol.md](./references/grill-protocol.md):
 2. **Adapt depth to task size**:
    - *Quick lane*: Localized, unambiguous tasks → ask 0–2 critical clarifying questions (or skip straight to Step 4).
    - *Deep grill lane*: Architectural changes, multi-module edits, or vague goals → interview systematically down the dependency tree, **1–2 high-leverage questions per turn**, providing recommended defaults (`A (Recommended) / B / C`).
-3. **Use interactive choice UI when discrete**: Use `ask_question`, `AskUserQuestion`, or DSH's `ask_user_question` for discrete choices when available. Otherwise ask concisely in numbered plain text.
+3. **Use interactive choice UI when discrete**: Use `ask_question`, `AskUserQuestion`, DSH's `ask_user_question`, OMP's `ask`, or OpenCode's `question` where available. In core Pi or any host without a picker, ask concisely in numbered plain text.
 4. **Immediate escape hatch**: If the user says `够了` / `直接出` / `按推荐走` / `skip`, stop grilling at once and compile the Spec.
 
 ---
@@ -96,26 +97,28 @@ Follow [references/gpt-spec-guide.md](./references/gpt-spec-guide.md) to compile
 1. **Display the full compiled Spec clearly** to the user in a markdown block (and keep an audit copy if long).
 2. **Check target ambiguity and ownership**:
    - If discovery reports multiple possible panes/tabs or cannot establish the target, ask the user which one to bind. A cwd-only or stale candidate is not proof of the thread ID.
-   - Prefer a confirmed live CLI pane with the composer ready and no approval dialog or draft input. For OMP, never send via `omp-resume` while its lease is `held`.
-   - Choose `codex-exec-resume` only when both native writer-lock and local process checks show free. Unknown states block headless dispatch.
-   - Dispatch only when Codex hydration sets `resume_eligible`. GUI-origin, unknown-origin, archived, external, and conflicting records are read-only. Never target Codex Desktop windows. Native Codex queue is not a bridge backend.
-   - In DSH, hydrate from `~/.omp`, `~/.codex`, Magic Context and Claude Mem only where readable. Before sending, check the terminal connection and write access to XDG state and any handoff paths. See [DSH host permissions](./references/session-hydration.md#7-dsh-host-permissions) for `read-only`, `workspace-write`, and `danger-full-access`; a shell permission grant is separate from `发送！` approval.
+   - Prefer a confirmed live CLI pane with the composer ready and no approval dialog or draft input. Never use the host's own pane or use headless resume on its active session.
+   - For `omp-resume`, require a free OMP lease. For `codex-exec-resume`, require a free Codex writer lock and local ownership check. For `pi-print` and `opencode-run`, require the bridge's ownership status to be `free`, then choose headless explicitly. A held or unknown result blocks headless dispatch.
+   - Send to native sessions only where the hydrator/bridge permits it; inspect archived, legacy or external records read-only when dispatch is ineligible. Codex Desktop windows and OpenCode Desktop/Web windows are never dispatch targets. Native Codex queue is not a bridge backend.
+   - In DSH, use only readable stores and verify terminal connectivity and writable handoff/state paths. See [DSH host permissions](./references/session-hydration.md#7-dsh-host-permissions). Shell permission grants do not approve `发送！`.
 3. **MANDATORY Send Confirmation Gate**:
    - **NEVER** dispatch without explicit confirmation after presenting the final Spec.
-   - If the host provides an interactive picker (`ask_question`, `AskUserQuestion`, `ask_user_question`), present the exact executor, session and `backend:target` (or `clipboard`) with options:
+   - If the host provides an interactive picker (`ask_question`, `AskUserQuestion`, `ask_user_question`, `ask`, `question`), present the exact executor, session and `backend:target` (or `clipboard`). Offer these choices where the picker supports a non-approving default:
      1. `发送！` — Dispatch the Spec now
      2. `修改 Spec / 补充细节` — Keep refining before sending
      3. `切换投递方式` — Choose another supported backend
      4. `暂不发送（仅保留文本）` — Stop without dispatching
    - In DSH, use one single-select question with a stable `id` and the exact `发送！` label. Legacy mode blocks; when the timed schema exposes `timeout`, use `timeout: -1` for this required answer.
    - A DSH `timed` timeout returns `pending: true` and awaits `answer_to_pending_question`. An item with empty `selected` and no `custom` is skipped. **Neither is approval.** On any host, wait for explicit `发送！` from the user for the current Spec and target; a timeout, skip, or cancellation never authorizes dispatch.
+   - In OMP, use `ask` with an empty text field for the user to type `发送！`. Reject a cancelled, skipped, empty or `timedOut` result, even if another value was supplied by a default.
+   - In OpenCode 2.x, use a single `question` (`multiple: false`). Only a submitted `answers` of `[["发送！"]]` approves; unanswered `[]`, dismissal, timeout, cancellation or tool failure never approves.
    - If no interactive picker exists, ask in plain text and wait for explicit `发送！`.
 4. **Dispatch on `发送！`**:
    For a live pane/tab, pass the user-confirmed target explicitly:
    ```bash
    python3 "$BRIDGE" send \
      --session-id "<SESSION_ID>" \
-     --cwd "$PWD" \
+     --cwd "<EXECUTOR_CWD>" \
      --backend "<LIVE_BACKEND>" \
      --target "<CONFIRMED_PANE_OR_TAB>" \
      --stdin --json <<'EOF'
@@ -132,7 +135,7 @@ Follow [references/gpt-spec-guide.md](./references/gpt-spec-guide.md) to compile
 When the user asks what GPT just did/said, or says it's unreadable:
 1. Refresh from the live source:
    - Run the resolved `"$HYDRATOR" inspect "<SESSION_ID>" --turn-range ...` (latest turns) AND/OR
-   - Run the resolved `"$BRIDGE" read-screen --session-id "<SESSION_ID>"` with the confirmed live backend and `--target` (when the user is looking at a streaming/blocked TUI screen)
+   - Run `python3 "$BRIDGE" read-screen --session-id "<SESSION_ID>" --backend "<LIVE_BACKEND>" --target "<CONFIRMED_PANE_OR_TAB>"` when reading a streaming or blocked TUI. Use the same store override as during discovery.
    - If files were modified in the repo, inspect `git status` / `git diff --stat`.
 2. Present a **4-part plain-Chinese translation**:
    1. **人话结论**：这轮到底做了什么、是否完成、有没有报错/卡住。

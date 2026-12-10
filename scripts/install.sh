@@ -7,6 +7,8 @@ SRC_SKILL="$REPO_DIR/skills/gemitrans"
 MODE="symlink"
 FORCE=0
 TARGETS=("${HOME}/.agents/skills")
+ALSO_PI=0
+ALSO_OPENCODE=0
 
 usage() {
   cat <<'EOF'
@@ -23,6 +25,8 @@ Options:
   --also-codex      Also install into ~/.codex/skills
   --also-gemini     Also install into ~/.gemini/config/skills
   --also-dsh        Also install into $DSH_HOME/skills (default: ~/.dsh/skills)
+  --also-pi         Also install into $PI_CODING_AGENT_DIR/skills (default ~/.pi/agent/skills; ignores OMP's root)
+  --also-opencode   Also install into $OPENCODE_CONFIG_DIR/skills (default $XDG_CONFIG_HOME/opencode/skills)
   --force           Replace an existing gemitrans directory or symlink
   -h, --help        Show this help
 EOF
@@ -47,11 +51,41 @@ while [[ $# -gt 0 ]]; do
     --also-codex) TARGETS+=("${HOME}/.codex/skills"); shift ;;
     --also-gemini) TARGETS+=("${HOME}/.gemini/config/skills"); shift ;;
     --also-dsh) TARGETS+=("${DSH_HOME:-${HOME}/.dsh}/skills"); shift ;;
+    --also-pi) ALSO_PI=1; shift ;;
+    --also-opencode) ALSO_OPENCODE=1; shift ;;
     --force) FORCE=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage; exit 2 ;;
   esac
 done
+
+if [[ $ALSO_PI -eq 1 ]]; then
+  # Pi and OMP name the override identically. Resolve aliases before creating anything.
+  pi_skills="$(python3 - "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" <<'PY'
+import sys
+from pathlib import Path
+
+home = Path.home()
+omp = (home / ".omp").resolve()
+default = home / ".pi" / "agent"
+root = Path(sys.argv[1]).expanduser()
+
+def omp_path(path):
+    return path.absolute().is_relative_to(home / ".omp") or path.resolve().is_relative_to(omp)
+
+if omp_path(root) or omp_path(root / "skills"):
+    root = default
+if omp_path(root / "skills"):
+    sys.exit("ERROR: Pi's default skills directory resolves into the OMP tree.")
+print((root / "skills").resolve())
+PY
+)"
+  TARGETS+=("$pi_skills")
+fi
+if [[ $ALSO_OPENCODE -eq 1 ]]; then
+  opencode_config="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"
+  TARGETS+=("$opencode_config/skills")
+fi
 
 if [[ ! -f "$SRC_SKILL/SKILL.md" ]]; then
   echo "ERROR: Missing $SRC_SKILL/SKILL.md" >&2
@@ -64,7 +98,7 @@ for base in "${TARGETS[@]}"; do
   if [[ -e "$dest" || -L "$dest" ]]; then
     if [[ $FORCE -eq 1 ]]; then
       rm -rf "$dest"
-    elif [[ -L "$dest" && "$(readlink "$dest")" == "$SRC_SKILL" ]]; then
+    elif [[ "$MODE" == "symlink" && -L "$dest" && "$(readlink "$dest")" == "$SRC_SKILL" ]]; then
       echo "Already linked: $dest -> $SRC_SKILL"
       continue
     else
