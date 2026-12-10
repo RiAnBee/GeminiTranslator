@@ -6,7 +6,7 @@
 
 **在你和 GPT 之间放一位双向翻译官：先把模糊想法聊透再派活，再把满屏黑话翻成人话带回来。**
 
-最初为 **Gemini**（Antigravity / Gemini CLI 等）打造；如果你平时更顺手 **DeepSeek**，现在也可以直接请 **[DSH（DeepSeek Harness）](https://github.com/deepseek-ai/deepseek-harness)**（Desktop App / Web UI / CLI）上场当翻译官——封面里在一旁围观的那位，正式入伙了。
+最初为 **Gemini**（Antigravity / Gemini CLI 等）打造；如果你平时更顺手 **DeepSeek**，现在也可以直接请 **[DSH（DeepSeek Harness）](https://github.com/deepseek-ai/deepseek-harness)**（Desktop App / Web UI / CLI）上场当翻译官——封面里在一旁围观的那位，正式入伙了。而像 **OMP**、**Pi**、**OpenCode 2.x** 这类多模型编程代理更灵活：既能挂上 Gemini / DeepSeek 坐在翻译官这一侧，也能挂上 GPT 当后端执行引擎。
 
 ---
 
@@ -33,7 +33,7 @@ flowchart LR
   * **下行（GPT → 人）**：读取执行侧的实时画面、会话历史与代码变更，剥掉套话和黑话，直接讲清「到底做了什么、有没有埋坑或越界、下一步选什么」。
 * **GPT 负责闷头干重活**：拿到的是没有废话、验收标准明确的工单，把算力全花在实现与验证上，不用再猜你的心思。
 
-翻译宿主（Gemini / DSH）与底层执行端、终端桥、记忆库彼此独立——换一位翻译官，现有的 `omp`、Codex CLI 以及未来新接入的适配器照样无缝衔接。
+翻译宿主与底层执行端、终端桥、记忆库彼此独立——换一位翻译官，或者把执行端在 `omp`、Codex CLI、Pi、OpenCode 2.x 之间切换，工作流都照样无缝衔接。
 
 ---
 
@@ -69,8 +69,11 @@ cd GeminiTranslator
 # 默认软链到 ~/.agents/skills/gemitrans（以后 git pull 自动更新）
 ./scripts/install.sh
 
-# 用 DSH（DeepSeek Harness）当翻译官？额外装一份到 ~/.dsh/skills（默认目录 DSH 其实也会自动扫描）
+# 用 DSH（DeepSeek Harness）当翻译官？额外装一份到 ~/.dsh/skills
 ./scripts/install.sh --also-dsh
+
+# 用 Pi 或 OpenCode 2.x？按需额外装进各自的专用技能目录
+./scripts/install.sh --also-pi --also-opencode
 
 # 复制安装，并同步装到 Claude / Codex / Gemini 配置目录
 ./scripts/install.sh --copy --also-claude --also-codex --also-gemini
@@ -80,15 +83,15 @@ cd GeminiTranslator
 ```
 
 > **几个小提示**：
-> - **DSH 用户**：DSH 默认就会扫描 `~/.agents/skills`，直接跑 `./scripts/install.sh` 已经能用；加 `--also-dsh` 会多装一份到 `$DSH_HOME/skills`（默认 `~/.dsh/skills`，优先级更高）。如果自定义了 `DSH_AGENTS_HOME`，用 `--target "$DSH_AGENTS_HOME/skills"` 即可。
-> - **Codex CLI 用户**：用 Gemini 或 DSH 驱动 Codex CLI 时，直接跑默认安装就行；`--also-codex` 只是把技能装到 Codex 自身里。
-> - **临时插件调试**：也可以直接 `omp --plugin-dir ./GeminiTranslator`。
+> - **默认目录就能通吃多数客户端**：DSH、OMP、Pi、OpenCode 2.x 默认都会扫描 `~/.agents/skills`，通常直接跑 `./scripts/install.sh` 即可；`--also-dsh`（`$DSH_HOME/skills`）、`--also-pi`（`~/.pi/agent/skills`，自动避开 OMP 目录防串线）、`--also-opencode`（`$OPENCODE_CONFIG_DIR/skills` 或 `~/.config/opencode/skills`）只在你想放进对应客户端专用目录时才需要。如果 DSH 自定义了 `DSH_AGENTS_HOME`，用 `--target "$DSH_AGENTS_HOME/skills"` 即可。
+> - **Codex CLI 用户**：用其他宿主驱动 Codex CLI 时，直接跑默认安装就行；`--also-codex` 只是把技能装到 Codex 自身里。
+> - **OMP 插件调试**：也可以直接 `omp --plugin-dir ./GeminiTranslator`（会同时注册 `/gemitrans:gemitrans`）。
 
 ### 日常触发方式
 
-在支持 Agent Skills 的 Gemini 客户端或 **DSH（Desktop App / Web UI / CLI）** 里，两种方式都行：
+在支持 Agent Skills 的翻译宿主中，两种方式都行：
 
-* **斜杠命令**：输入 `/gemitrans`（支持 `$gemitrans` 的客户端也可用），后面跟会话 ID / 前缀 / 名称 / 路径，再加上你的需求或想翻译的输出；需要显式指定执行端时加上 `codex`、`omp` 或 `--executor codex|omp`。
+* **斜杠命令 / 技能调用**：输入 `/gemitrans`（支持 `$gemitrans` 的客户端也可用；**OMP** 与 **Pi** 走 `/skill:gemitrans`；**OpenCode 2.x** 通过 `skill` 工具按 `id: gemitrans` 加载），后面跟会话 ID / 前缀 / 名称 / 路径，再加上你的需求或想翻译的输出；需要显式指定执行端时加上 `omp`、`codex`、`pi`、`opencode` 或 `--executor <name>`。
 * **自然语言**：直接喊 `GeminiTranslator`、`申请中译中`、`请求中译中`、`中译中`、`gemini 救我`、`gemini 救救我`，或者在 DSH 里喊 `deepseek 救我`、`dsh 救我`、`DSH`（带上具体问题）。
 * **DSH 里的加载机制**：消息首行写 `/gemitrans` 会直接加载技能；自然语言命中时，模型会自动调用 `skill({ name: "gemitrans" })`。
 
@@ -106,7 +109,7 @@ cd GeminiTranslator
 先帮我看看它现在的实现，再对齐接下来要改的范围。
 ```
 
-平时不用特意注明 `codex` 或 `omp`——只要路径、ID 或名称能唯一对上，翻译官会自动认出来；只有两边刚好撞名或撞前缀时，才会请你挑一下。
+平时不用特意注明执行端——只要路径、ID 或名称能唯一对上，翻译官会自动认出来；只有多个执行端刚好撞名或撞前缀时，才会请你挑一下。
 
 ---
 
@@ -114,12 +117,25 @@ cd GeminiTranslator
 
 为了方便继续接更多客户端、执行引擎和记忆库，项目把**工作流协议**与**本地脚本**拆成了四个正交扩展面：
 
-| 扩展面 | 负责什么 | 当前已内置（`v0.3.0`） | 欢迎共建的方向 |
+| 扩展面 | 负责什么 | 当前已内置（`v0.4.0`） | 欢迎共建的方向 |
 |---|---|---|---|
-| **前端翻译宿主** | 加载 `/gemitrans`、展示交互式确认 | **Gemini**（Antigravity / Gemini CLI）、**DSH（DeepSeek Harness）**（Desktop App / Web UI / CLI） | 更多桌面端 / IDE 原生入口与确认 UI |
-| **执行端水合器** | 只读解析长会话历史、分支与子代理 | **`omp` (`oh-my-pi`)** JSONL 树、**Codex CLI** 索引与 rollout | `OpenCode`、`Claude Code`、`Pi` 等 |
-| **记忆与上下文** | 补读长期记忆与历史压缩片段 | **Magic Context**、**Claude Mem**、**OMP / Codex 原生记忆** | 其他本地 SQLite / MCP 记忆库 |
-| **终端 / UI 投递桥** | 识别活窗口、安全投递、抓屏与记住偏好 | **Herdr**、**Tern**、**macOS Terminal.app**、加锁保护的 **OMP / Codex CLI 无头恢复**、**剪贴板兜底** | `iTerm2`、`WezTerm`、`tmux`、`Zellij`、Linux 终端等 |
+| **前端翻译宿主** | 加载 `/gemitrans`、展示交互式确认 | **Gemini**（Antigravity / Gemini CLI）、**DSH**（Desktop App / Web UI / CLI）、**OMP**、**Pi**、**OpenCode 2.x** | 更多桌面端 / IDE 原生入口与确认 UI |
+| **执行端水合器** | 只读解析长会话历史、分支与子代理 | **`omp` (`oh-my-pi`)**、**Codex CLI**、**Pi**、**OpenCode 2.x**（SQLite） | `Claude Code` 等更多执行引擎 |
+| **记忆与上下文** | 补读长期记忆与历史压缩片段 | **Magic Context**、**Claude Mem**、**OMP / Codex 原生记忆**、Pi `SYSTEM.md` | 其他本地 SQLite / MCP 记忆库 |
+| **终端 / UI 投递桥** | 识别活窗口、安全投递、抓屏与记住偏好 | **Herdr**（完全可选）、**Tern**、**macOS Terminal.app**、加锁/进程保护的无头恢复、**剪贴板兜底** | `iTerm2`、`WezTerm`、`tmux`、`Zellij`、Linux 终端等 |
+
+### 平台角色速览：谁能站哪边？
+
+很多现代 Coding Agent 都能自由登录并切换不同模型，因此既可以当翻译官，也可以当执行端：
+
+| 平台 | 担任翻译官（前端宿主） | 担任执行端（后端被驱动） | 备注 |
+|---|---|---|---|
+| **Antigravity / Gemini CLI** | 支持（`/gemitrans`、`ask_question`） | — | Gemini 主力宿主 |
+| **DSH（DeepSeek Harness）** | 支持（Desktop App / Web UI / CLI、`ask_user_question`） | — | 适合偏好 DeepSeek 的用户 |
+| **OMP (`oh-my-pi`)** | 支持（`/skill:gemitrans`、内置 `ask` 表单） | 支持（`omp_hydrate.py` / `omp_bridge.py`） | 同框架自译自执时自动排除自身窗格 |
+| **Pi (`pi-coding-agent`)** | 支持（`/skill:gemitrans`、纯文本 `发送！` 确认） | 支持（`pi_hydrate.py` / `pi_bridge.py`） | 自动隔离 `PI_CODING_AGENT_DIR`，不与 OMP 串线 |
+| **OpenCode 2.x** | 支持（`skill` 工具 + `question` 单选确认） | 支持（`opencode_hydrate.py` / `opencode_bridge.py`） | 面向本地 CLI/TUI；不操作 Desktop / Web 窗口 |
+| **Codex CLI** | —（可选 `--also-codex` 自装） | 支持（`codex_hydrate.py` / `codex_bridge.py`） | 仅针对 Codex CLI；桌面 App 记录只读 |
 
 想新增适配器，照着 `skills/gemitrans/scripts/` 的接口补上模块和离线测试就行，详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
@@ -127,7 +143,7 @@ cd GeminiTranslator
 
 ## 幕后是怎么实现的？
 
-> 当前内置 **OMP** 与 **Codex CLI** 两套执行端适配器。Codex Desktop App 留下的历史可以只读查阅，但不抓屏、不操控桌面应用窗口。
+> 当前内置 **OMP**、**Codex CLI**、**Pi** 与 **OpenCode 2.x** 四套执行端适配器。所有桌面端 / Web 窗口均不抓屏、不注入；可读的桌面端历史仅作只读检查。
 
 ### 1. 只读深度水合器
 
@@ -142,9 +158,18 @@ cd GeminiTranslator
   * 检查原生写锁（`thread-writer-locks`）、活跃 CLI 进程与会话来源，把只读桌面记录和可投递 CLI 会话清清楚楚分开。
   * 同步读取 Codex 原生记忆（`memories/` 与 `memories_1.sqlite`）、**Magic Context**、**Claude Mem** 及项目规则。
 
+* **Pi（`pi_hydrate.py`）**
+  * 默认只读扫描 `~/.pi/agent/sessions/`（可用 `--pi-agent-dir` / `--session-dir` 覆盖），刻意忽略环境里可能由 OMP 带入的 `PI_CODING_AGENT_DIR`，防止串读 OMP 会话库。
+  * 沿 `parentId` 还原 JSONL 活跃分支，提取 `compaction`、`branch_summary`、`session_info` 显示名、模型/思考档位变化与工具调用，并汇入 **Magic Context**、**Claude Mem**、项目规则及 Pi 的 `SYSTEM.md`。
+
+* **OpenCode 2.x（`opencode_hydrate.py`）**
+  * 以私有快照 + SQLite `mode=ro` 只读解析 `$XDG_DATA_HOME/opencode/opencode.db`（默认 `~/.local/share/opencode/opencode.db`，支持 `--db` / `--data-dir` 覆盖），不触碰原库 `-wal` / `-shm` 文件；读取 `session_v2`、`session_message`、`session_part`、工作树与子会话，同时兼容对 v1 旧库及 JSON 导出的只读查阅。
+
 ### 2. 多终端实时投递桥
 
-只要执行端的终端还开着，桥接器优先直接往活窗格里投递——发完不用退出重进，就在原界面实时围观 GPT 干活。最近用过的终端后端和会话绑定保存在 `~/.config/gemitrans/state.json`（由 `bridge_state.py` 统一管理，Codex 按 `CODEX_HOME` 分区存放，不覆盖 OMP 偏好）。
+只要执行端的终端还开着，桥接器优先直接往活窗格里投递——发完不用退出重进，就在原界面实时围观 GPT 干活。**Herdr 始终是可选的**：无论翻译官和执行端是否在 Herdr 里（或者机器压根没装 Herdr），桥接器都会按实际匹配到的活窗格来路由——就算宿主跑在 Herdr 里，空的 Herdr 探针也不会盖过 Tern 或 Terminal.app 里的真活窗格。
+
+最近用过的终端后端和会话绑定保存在 `~/.config/gemitrans/state.json`（由 `bridge_state.py` 统一管理；`omp`、`codex_cli`、`pi`、`opencode` 各自独立分区，互不覆盖）。
 
 #### OMP 桥接（`omp_bridge.py`）
 
@@ -158,11 +183,11 @@ cd GeminiTranslator
 | **`omp-resume`** | `omp session lease` 确认空闲 | 直接读 `.jsonl` | `omp -p --resume <id>`（会话被占用时默认拒绝，防误分叉） |
 | **`clipboard`** | 跨环境通用兜底 | — | 写出交接 `.md` 并复制到系统剪贴板 |
 
-#### Codex CLI 桥接（`codex_bridge.py`）
+#### Codex CLI / Pi / OpenCode 2.x 桥接
 
-* **活终端直投（首选）**：支持 **Herdr**、**Tern** 和 **macOS Terminal.app**。在 Herdr 外部也能加 `--backend herdr` 显式探测；就算没装 Herdr 的 Codex hook，照样能靠进程信息和工作目录定位窗格（同目录开了多个终端时，在发送确认门禁里选定 `--target` 即可）。其中 `Terminal.app` 路径已通过离线模拟与 AppleScript 编译检查，真机使用需开启 Apple Events 与辅助功能权限。
+* **活终端直投（首选）**：`codex_bridge.py`、`pi_bridge.py` 与 `opencode_bridge.py` 全部支持 **Herdr**（含外部 `--backend herdr` 与无 hook 窗格进程探测）、**Tern** 和 **macOS Terminal.app**，并自动排除调用方自身窗格（同框架自译自执也不会误投给自己）。其中 `Terminal.app` 路径已通过离线模拟与 AppleScript 编译检查，真机使用需开启 Apple Events 与辅助功能权限。
 * **为什么不用 `codex queue`**：在 **Codex CLI 0.171.0** 的隔离实测里，`codex queue` 强依赖后台 `daemon`——在 `--no-daemon` 或界面已关时命令依然返回 `0`，消息却悬在队列里不动，很容易把「排进队」误判成「已送达」，因此不作为默认后端。
-* **无头恢复与兜底**：只有确认原生写锁与活跃进程都空闲，才允许走 `codex exec resume`；其余情况随时可以走 **`clipboard`** 写出 `.md` 交接文件并复制。完整实测记录见 [session-hydration.md](skills/gemitrans/references/session-hydration.md)。
+* **无头恢复与兜底**：`codex-exec-resume`、`pi-print`（`pi -p --session`）和 `opencode-run`（`opencode run --standalone --session`）均需显式指定且确认本地无活跃写入进程/锁冲突后才放行；其余情况随时可以走 **`clipboard`** 写出 `.md` 交接文件并复制。各执行端的详细边界记录见 [session-hydration.md](skills/gemitrans/references/session-hydration.md)。
 
 ---
 
@@ -170,7 +195,7 @@ cd GeminiTranslator
 
 ### 运行测试与手动探测
 
-全套测试基于临时目录与 mock CLI，纯离线运行，绝不碰你的真实会话和数据库（其中 DSH 适配按[官方源码固定版本](CONTRIBUTING.md#deepseek-harness-host-contract)做离线契约校验）：
+全套测试基于临时目录与 mock CLI，纯离线运行，绝不碰你的真实会话和数据库（其中 DSH、Pi 与 OpenCode 2.x 均按[官方源码固定版本](CONTRIBUTING.md#pinned-dual-role-contracts)做离线契约校验）：
 
 ```bash
 python3 -m py_compile skills/gemitrans/scripts/*.py tests/*.py
@@ -190,15 +215,21 @@ python3 skills/gemitrans/scripts/omp_bridge.py discover --cwd "$PWD" --json
 python3 skills/gemitrans/scripts/codex_hydrate.py list --cwd "$PWD"
 python3 skills/gemitrans/scripts/codex_hydrate.py inspect "<SESSION_ID>" --cwd "$PWD"
 python3 skills/gemitrans/scripts/codex_bridge.py discover --cwd "$PWD" --json
+
+# Pi / OpenCode 2.x：同样支持 list / inspect / discover
+python3 skills/gemitrans/scripts/pi_hydrate.py list --cwd "$PWD"
+python3 skills/gemitrans/scripts/pi_bridge.py discover --cwd "$PWD" --json
+python3 skills/gemitrans/scripts/opencode_hydrate.py list --cwd "$PWD"
+python3 skills/gemitrans/scripts/opencode_bridge.py discover --cwd "$PWD" --json
 ```
 
 ### 权限速查
 
 如果翻译官跑在带沙箱的客户端里（比如 Antigravity CLI 或 DSH Desktop App / Web UI），通常涉及三处放行：
 
-* **读会话与记忆**：允许读取 `~/.omp`、`~/.codex`（或 `CODEX_HOME`）、Magic Context 与 Claude Mem。
-* **写桥接状态与连终端**：允许读写 `~/.config/gemitrans/` 和 `~/.local/state/gemitrans/handoffs/`（均在用户 XDG 目录，不污染项目仓库），以及访问 Herdr / Tern socket、`omp` / `codex` 或 `osascript`（macOS `Terminal.app` 实时粘贴另需辅助功能权限）。
-* **DSH 桌面端 / Web UI**：脚本运行在 DSH Host 所在机器并受其沙箱模式约束；在 Herdr 外部调用两套桥接器时加上 `--backend herdr` 即可。各沙箱档位的具体细节见 [DSH 宿主权限说明](skills/gemitrans/references/session-hydration.md#7-dsh-host-permissions)。
+* **读会话与记忆**：允许读取对应执行端存储（`~/.omp`、`~/.codex` / `CODEX_HOME`、`~/.pi/agent/sessions/`、`~/.local/share/opencode/opencode.db`），以及 Magic Context 与 Claude Mem。
+* **写桥接状态与连终端**：允许读写 `~/.config/gemitrans/` 和 `~/.local/state/gemitrans/handoffs/`（均在用户 XDG 目录，不污染项目仓库），以及访问 Herdr / Tern socket、执行端 CLI 或 `osascript`（macOS `Terminal.app` 实时粘贴另需辅助功能权限）。
+* **DSH 桌面端 / Web UI**：脚本运行在 DSH Host 所在机器并受其沙箱模式约束；在 Herdr 外部调用桥接器时加上 `--backend herdr` 即可。各沙箱档位的具体细节见 [DSH 宿主权限说明](skills/gemitrans/references/session-hydration.md#7-dsh-host-permissions)。
 
 ### 目录结构
 
@@ -222,13 +253,25 @@ GeminiTranslator/
 │       ├── codex_bridge.py
 │       ├── codex_hydrate.py
 │       ├── codex_runtime.py
+│       ├── executor_bridge.py
+│       ├── executor_runtime.py
 │       ├── omp_bridge.py
-│       └── omp_hydrate.py
+│       ├── omp_hydrate.py
+│       ├── opencode_bridge.py
+│       ├── opencode_hydrate.py
+│       ├── pi_bridge.py
+│       └── pi_hydrate.py
 ├── scripts/install.sh
 ├── tests/
+│   ├── bridge_fixtures.py
 │   ├── test_codex_adapter.py
 │   ├── test_dsh_host.py
-│   └── test_gemitrans.py
+│   ├── test_dual_role_hosts.py
+│   ├── test_gemitrans.py
+│   ├── test_opencode_adapter.py
+│   ├── test_opencode_hydration.py
+│   ├── test_pi_adapter.py
+│   └── test_pi_hydration.py
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
 ├── LICENSE

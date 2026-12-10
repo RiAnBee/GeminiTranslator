@@ -6,7 +6,7 @@
 
 **Put a two-way translator between you and GPT: nail down fuzzy ideas before dispatching, and turn wall-of-jargon replies back into plain language.**
 
-Built first for **Gemini** hosts (Antigravity, Gemini CLI, and friends). Prefer **DeepSeek**? You can now run **[DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deepseek-harness)** (**Desktop App / Web UI / CLI**) in the exact same translator seat—the onlooker in the cover comic has officially joined the team.
+Built first for **Gemini** hosts (Antigravity, Gemini CLI, and friends). Prefer **DeepSeek**? You can now run **[DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deepseek-harness)** (**Desktop App / Web UI / CLI**) in the exact same translator seat—the onlooker in the cover comic has officially joined the team. Multi-model coding harnesses like **OMP**, **Pi**, and **OpenCode 2.x** go a step further: they work on **both sides**—as the translator running Gemini/DeepSeek, or as the executor running GPT.
 
 ---
 
@@ -33,7 +33,7 @@ flowchart LR
   * **Downstream (GPT → you)**: Inspects the live terminal screen, session transcript, and workspace diff, then strips out padding and jargon to report what changed, where the risks are, and what to decide next.
 * **GPT focuses purely on execution**: With a crisp work order and explicit acceptance criteria, it spends its compute implementing and verifying instead of guessing what you meant.
 
-Because the translator host is decoupled from executors, terminal bridges, and memory stores, switching between Gemini and DSH works seamlessly across `omp`, Codex CLI, and every adapter added next.
+Because the translator host is decoupled from executors, terminal bridges, and memory stores, you can freely mix and match hosts and executors across `omp`, Codex CLI, Pi, and OpenCode 2.x.
 
 ---
 
@@ -72,6 +72,9 @@ Common flags:
 # Using DSH (DeepSeek Harness) as your translator? Also install into ~/.dsh/skills
 ./scripts/install.sh --also-dsh
 
+# Using Pi or OpenCode 2.x? Optionally install into their dedicated skill roots too
+./scripts/install.sh --also-pi --also-opencode
+
 # Copy files and also install for Claude, Codex, and Gemini
 ./scripts/install.sh --copy --also-claude --also-codex --also-gemini
 
@@ -80,15 +83,15 @@ Common flags:
 ```
 
 > **Good to know**:
-> - **DSH users**: DSH already scans `~/.agents/skills` out of the box, so plain `./scripts/install.sh` works immediately; `--also-dsh` adds a higher-precedence copy/link in `$DSH_HOME/skills` (default `~/.dsh/skills`). If you customize `DSH_AGENTS_HOME`, pass `--target "$DSH_AGENTS_HOME/skills"`.
-> - **Codex CLI users**: Driving Codex CLI from Gemini or DSH only needs the default install. `--also-codex` is only for installing the skill inside Codex itself.
-> - **Quick plugin debug**: Run `omp --plugin-dir ./GeminiTranslator`.
+> - **One default install covers most hosts**: DSH, OMP, Pi, and OpenCode 2.x all scan `~/.agents/skills` out of the box, so plain `./scripts/install.sh` is usually enough. Use `--also-dsh` (`$DSH_HOME/skills`), `--also-pi` (`~/.pi/agent/skills`, automatically avoiding OMP's tree), or `--also-opencode` (`$OPENCODE_CONFIG_DIR/skills` or `~/.config/opencode/skills`) only if you also want their dedicated roots. If DSH uses a custom `DSH_AGENTS_HOME`, pass `--target "$DSH_AGENTS_HOME/skills"`.
+> - **Codex CLI users**: Driving Codex CLI from another host only needs the default install; `--also-codex` is only for installing the skill inside Codex itself.
+> - **OMP plugin debug**: Run `omp --plugin-dir ./GeminiTranslator` (also registers `/gemitrans:gemitrans`).
 
 ### Everyday Invocation
 
-In any Agent Skills–compatible Gemini client or **DSH (Desktop App / Web UI / CLI)**:
+In any supported Agent Skills translator host:
 
-* **Slash command**: Start with `/gemitrans` (or `$gemitrans` where supported), followed by a session ID, prefix, name, or path plus your request or pasted GPT output. Add `codex`, `omp`, or `--executor codex|omp` when you want to pick the executor explicitly.
+* **Slash command / skill loader**: Start with `/gemitrans` (or `$gemitrans` where supported; **OMP** and **Pi** use `/skill:gemitrans`; **OpenCode 2.x** loads `id: gemitrans` via its `skill` tool), followed by a session ID, prefix, name, or path plus your request or pasted GPT output. Add `omp`, `codex`, `pi`, `opencode`, or `--executor <name>` when you want to pick an executor explicitly.
 * **Natural language**: Say `GeminiTranslator`, `申请中译中`, `请求中译中`, `中译中`, `gemini 救我`, `gemini 救救我`—or in DSH, `deepseek 救我`, `dsh 救我`, or `DSH` alongside your request.
 * **How DSH loads it**: Leading a message with `/gemitrans` loads the skill directly; natural-language triggers let the model load it via `skill({ name: "gemitrans" })`.
 
@@ -106,7 +109,7 @@ It just dumped a huge state-machine migration summary—tell me what actually ch
 Inspect the current implementation first, then let's agree on the exact scope.
 ```
 
-You rarely need to type `codex` or `omp`—when a path, ID, or name matches a single session, the translator resolves it automatically and only asks if both sides collide.
+You rarely need to name the executor explicitly—when a path, ID, or name matches a single session, the translator resolves it automatically and only asks if multiple executors collide.
 
 ---
 
@@ -114,12 +117,25 @@ You rarely need to type `codex` or `omp`—when a path, ID, or name matches a si
 
 To keep adding new hosts, executors, terminals, and memory stores without tangling them together, the workflow protocol and local helper scripts sit on four independent axes:
 
-| Axis | Role | Built In (`v0.3.0`) | Contributions Welcome |
+| Axis | Role | Built In (`v0.4.0`) | Contributions Welcome |
 |---|---|---|---|
-| **Frontend translator host** | Load `/gemitrans` and show interactive confirmation | **Gemini** (Antigravity / Gemini CLI), **DSH (DeepSeek Harness)** (Desktop App / Web UI / CLI) | Native triggers and confirmation UIs for more desktop apps & IDEs |
-| **Executor hydrator** | Read long-session history, branches, and subagents (read-only) | **`omp` (`oh-my-pi`)** JSONL tree, **Codex CLI** index & rollouts | `OpenCode`, `Claude Code`, `Pi`, etc. |
-| **Memory & context** | Pull in long-term memory and compacted history | **Magic Context**, **Claude Mem**, **OMP & Codex native memory** | Other local SQLite / MCP memory stores |
-| **Terminal / UI bridge** | Locate live panes, dispatch safely, read screen, save prefs | **Herdr**, **Tern**, **macOS Terminal.app**, lock-guarded **OMP / Codex CLI headless resume**, **clipboard fallback** | `iTerm2`, `WezTerm`, `tmux`, `Zellij`, Linux terminals |
+| **Frontend translator host** | Load `/gemitrans` and show interactive confirmation | **Gemini** (Antigravity / Gemini CLI), **DSH** (Desktop App / Web UI / CLI), **OMP**, **Pi**, **OpenCode 2.x** | Native triggers and confirmation UIs for more desktop apps & IDEs |
+| **Executor hydrator** | Read long-session history, branches, and subagents (read-only) | **`omp` (`oh-my-pi`)**, **Codex CLI**, **Pi**, **OpenCode 2.x** (SQLite) | `Claude Code` and other executors |
+| **Memory & context** | Pull in long-term memory and compacted history | **Magic Context**, **Claude Mem**, **OMP & Codex native memory**, Pi `SYSTEM.md` | Other local SQLite / MCP memory stores |
+| **Terminal / UI bridge** | Locate live panes, dispatch safely, read screen, save prefs | **Herdr** (optional), **Tern**, **macOS Terminal.app**, lock/ownership-guarded headless resumes, **clipboard fallback** | `iTerm2`, `WezTerm`, `tmux`, `Zellij`, Linux terminals |
+
+### Who Can Sit on Which Side?
+
+Because multi-model coding harnesses let you log into Gemini, DeepSeek, or GPT freely, several tools work cleanly on either side of the bridge:
+
+| Platform | As Translator Host (Frontend) | As Executor (Backend) | Notes |
+|---|---|---|---|
+| **Antigravity / Gemini CLI** | Yes (`/gemitrans`, `ask_question`) | — | Primary Gemini hosts |
+| **DSH (DeepSeek Harness)** | Yes (Desktop App / Web UI / CLI, `ask_user_question`) | — | Built for DeepSeek-first workflows |
+| **OMP (`oh-my-pi`)** | Yes (`/skill:gemitrans`, built-in `ask` form) | Yes (`omp_hydrate.py` / `omp_bridge.py`) | Auto-excludes caller pane in OMP → OMP sessions |
+| **Pi (`pi-coding-agent`)** | Yes (`/skill:gemitrans`, plain-text `发送！`) | Yes (`pi_hydrate.py` / `pi_bridge.py`) | Isolates `PI_CODING_AGENT_DIR` so OMP's store never collides |
+| **OpenCode 2.x** | Yes (`skill` tool + single-select `question`) | Yes (`opencode_hydrate.py` / `opencode_bridge.py`) | Local CLI/TUI targets only; Desktop & Web windows untouched |
+| **Codex CLI** | — (optional `--also-codex` self-install) | Yes (`codex_hydrate.py` / `codex_bridge.py`) | Targets Codex CLI only; Desktop App logs are read-only |
 
 Want to add a new adapter? Follow the script interfaces under `skills/gemitrans/scripts/` and add offline fixture tests—see [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -127,7 +143,7 @@ Want to add a new adapter? Follow the script interfaces under `skills/gemitrans/
 
 ## Under the Hood
 
-> Built-in executor adapters target **OMP** and **Codex CLI**. Records from **Codex Desktop App** can be inspected read-only; the adapters never capture or control its desktop windows.
+> Built-in executor adapters cover **OMP**, **Codex CLI**, **Pi**, and **OpenCode 2.x**. Desktop and Web GUI windows are never captured or injected; readable GUI-origin histories are strictly read-only.
 
 ### 1. Read-Only Deep Hydrators
 
@@ -142,9 +158,18 @@ Want to add a new adapter? Follow the script interfaces under `skills/gemitrans/
   * Inspects native writer locks (`thread-writer-locks`), live CLI processes, and session origin so read-only desktop logs never mix with dispatchable CLI sessions.
   * Loads Codex native memories (`memories/` and `memories_1.sqlite`), **Magic Context**, **Claude Mem**, and workspace rules.
 
+* **Pi (`pi_hydrate.py`)**
+  * Reads `~/.pi/agent/sessions/` strictly read-only (overridable via `--pi-agent-dir` / `--session-dir`), intentionally ignoring ambient `PI_CODING_AGENT_DIR` so an OMP host never points Pi lookups at `~/.omp/agent`.
+  * Walks `parentId` to reconstruct the active JSONL branch—extracting `compaction`, `branch_summary`, `session_info` display names, model/thinking changes, and tool calls alongside **Magic Context**, **Claude Mem**, project rules, and Pi's `SYSTEM.md`.
+
+* **OpenCode 2.x (`opencode_hydrate.py`)**
+  * Reads `$XDG_DATA_HOME/opencode/opencode.db` (default `~/.local/share/opencode/opencode.db`, overridable via `--db` / `--data-dir`) via a private snapshot + SQLite `mode=ro` without modifying `-wal` / `-shm` sidecars—extracting `session_v2`, `session_message`, `session_part`, worktrees, and child sessions, with read-only inspection for legacy v1 DBs and JSON exports.
+
 ### 2. Multi-Terminal Live Bridges
 
-Whenever an executor terminal is already open, the bridge dispatches straight into that live pane so you can watch GPT work in place without restarting the session. Backend preferences and per-session bindings are stored in `~/.config/gemitrans/state.json` via `bridge_state.py` (Codex bindings live in a separate `codex_cli` section keyed by `CODEX_HOME`).
+Whenever an executor terminal is already open, the bridge dispatches straight into that live pane so you can watch GPT work in place without restarting the session. **Herdr is completely optional**: whether the host or executor is inside Herdr, outside Herdr, or Herdr isn't installed at all, discovery prioritizes backends with real matching panes—an empty Herdr probe inside `HERDR_ENV=1` never shadows a live Tern or Terminal.app pane.
+
+Backend preferences and per-session bindings live in `~/.config/gemitrans/state.json` via `bridge_state.py`, with `omp`, `codex_cli`, `pi`, and `opencode` isolated in separate sections.
 
 #### OMP Bridge (`omp_bridge.py`)
 
@@ -158,11 +183,11 @@ Whenever an executor terminal is already open, the bridge dispatches straight in
 | **`omp-resume`** | `omp session lease` confirms free | Read `.jsonl` directly | `omp -p --resume <id>` (refuses by default while a live TUI holds the lease) |
 | **`clipboard`** | Universal fallback | — | Saves handoff `.md` and copies to the system clipboard |
 
-#### Codex CLI Bridge (`codex_bridge.py`)
+#### Codex CLI, Pi & OpenCode 2.x Bridges
 
-* **Live terminal panes (primary)**: Supports **Herdr**, **Tern**, and **macOS Terminal.app**. Works from outside Herdr via `--backend herdr` and identifies panes by process + working directory even without Herdr's Codex hook (confirm `--target` when multiple sessions share a folder). The `Terminal.app` route is covered by offline mocks and AppleScript compilation checks; live macOS use needs Apple Events and Accessibility permissions.
+* **Live terminal panes (primary)**: `codex_bridge.py`, `pi_bridge.py`, and `opencode_bridge.py` all support **Herdr** (including external `--backend herdr` and untracked process/pane discovery), **Tern**, and **macOS Terminal.app**, automatically excluding the caller's own pane so same-harness sessions never send to themselves. The `Terminal.app` route is covered by offline mocks and AppleScript compilation checks; live macOS use needs Apple Events and Accessibility permissions.
 * **Why `codex queue` isn't a default backend**: Isolated checks on **Codex CLI 0.171.0** showed `codex queue` depends heavily on background daemon state—returning exit code `0` even when `--no-daemon` or a closed TUI leaves items stuck pending—so it is omitted to avoid mistaking enqueueing for delivery.
-* **Headless resume & fallback**: `codex exec resume` runs only when both native writer locks and matching CLI processes are verified free; **`clipboard`** handoff `.md` files work anywhere. Full observed boundaries are documented in [session-hydration.md](skills/gemitrans/references/session-hydration.md).
+* **Headless resumes & fallback**: `codex-exec-resume`, `pi-print` (`pi -p --session`), and `opencode-run` (`opencode run --standalone --session`) must be selected explicitly and only run when ownership/lock checks confirm free; **`clipboard`** handoff `.md` files work anywhere. Full observed boundaries live in [session-hydration.md](skills/gemitrans/references/session-hydration.md).
 
 ---
 
@@ -170,7 +195,7 @@ Whenever an executor terminal is already open, the bridge dispatches straight in
 
 ### Running Tests & Manual Probes
 
-The test suite runs completely offline using temporary fixtures and mock CLIs—never touching real sessions or databases (DSH compatibility is verified offline against a [pinned upstream commit](CONTRIBUTING.md#deepseek-harness-host-contract)):
+The test suite runs completely offline using temporary fixtures and mock CLIs—never touching real sessions or databases (DSH, Pi, and OpenCode 2.x compatibility are verified offline against [pinned upstream commits](CONTRIBUTING.md#pinned-dual-role-contracts)):
 
 ```bash
 python3 -m py_compile skills/gemitrans/scripts/*.py tests/*.py
@@ -190,15 +215,21 @@ python3 skills/gemitrans/scripts/omp_bridge.py discover --cwd "$PWD" --json
 python3 skills/gemitrans/scripts/codex_hydrate.py list --cwd "$PWD"
 python3 skills/gemitrans/scripts/codex_hydrate.py inspect "<SESSION_ID>" --cwd "$PWD"
 python3 skills/gemitrans/scripts/codex_bridge.py discover --cwd "$PWD" --json
+
+# Pi / OpenCode 2.x: same list / inspect / discover workflow
+python3 skills/gemitrans/scripts/pi_hydrate.py list --cwd "$PWD"
+python3 skills/gemitrans/scripts/pi_bridge.py discover --cwd "$PWD" --json
+python3 skills/gemitrans/scripts/opencode_hydrate.py list --cwd "$PWD"
+python3 skills/gemitrans/scripts/opencode_bridge.py discover --cwd "$PWD" --json
 ```
 
 ### Permissions at a Glance
 
 If your translator runs inside a sandboxed host (such as Antigravity CLI or DSH Desktop App / Web UI), three things need access:
 
-* **Reading context**: Read access to `~/.omp`, `~/.codex` (or `CODEX_HOME`), Magic Context, and Claude Mem.
-* **Bridge state & terminals**: Read/write access to `~/.config/gemitrans/` and `~/.local/state/gemitrans/handoffs/` (XDG user directories, never inside your repo), plus Herdr / Tern sockets, `omp` / `codex`, or `osascript` (macOS `Terminal.app` live paste also needs Accessibility).
-* **DSH Desktop App / Web UI**: Helper scripts run on the machine hosting DSH under its configured sandbox mode; add `--backend herdr` when calling either bridge from outside Herdr. Mode-by-mode details live in [DSH host permissions](skills/gemitrans/references/session-hydration.md#7-dsh-host-permissions).
+* **Reading context**: Read access to executor stores (`~/.omp`, `~/.codex` / `CODEX_HOME`, `~/.pi/agent/sessions/`, `~/.local/share/opencode/opencode.db`), Magic Context, and Claude Mem.
+* **Bridge state & terminals**: Read/write access to `~/.config/gemitrans/` and `~/.local/state/gemitrans/handoffs/` (XDG user directories, never inside your repo), plus Herdr / Tern sockets, executor CLIs, or `osascript` (macOS `Terminal.app` live paste also needs Accessibility).
+* **DSH Desktop App / Web UI**: Helper scripts run on the machine hosting DSH under its configured sandbox mode; add `--backend herdr` when calling bridges from outside Herdr. Mode-by-mode details live in [DSH host permissions](skills/gemitrans/references/session-hydration.md#7-dsh-host-permissions).
 
 ### Directory Structure
 
@@ -222,13 +253,25 @@ GeminiTranslator/
 │       ├── codex_bridge.py
 │       ├── codex_hydrate.py
 │       ├── codex_runtime.py
+│       ├── executor_bridge.py
+│       ├── executor_runtime.py
 │       ├── omp_bridge.py
-│       └── omp_hydrate.py
+│       ├── omp_hydrate.py
+│       ├── opencode_bridge.py
+│       ├── opencode_hydrate.py
+│       ├── pi_bridge.py
+│       └── pi_hydrate.py
 ├── scripts/install.sh
 ├── tests/
+│   ├── bridge_fixtures.py
 │   ├── test_codex_adapter.py
 │   ├── test_dsh_host.py
-│   └── test_gemitrans.py
+│   ├── test_dual_role_hosts.py
+│   ├── test_gemitrans.py
+│   ├── test_opencode_adapter.py
+│   ├── test_opencode_hydration.py
+│   ├── test_pi_adapter.py
+│   └── test_pi_hydration.py
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
 ├── LICENSE
