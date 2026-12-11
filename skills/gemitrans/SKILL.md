@@ -2,15 +2,15 @@
 name: gemitrans
 description: >-
   GeminiTranslator (/gemitrans): Two-way translator and grill-me spec architect
-  for OMP, Codex CLI, Pi, and OpenCode sessions. Use in Gemini, DeepSeek Harness,
-  OMP, Pi, or OpenCode 2.x. Triggers: `/gemitrans`, `$gemitrans`, `GeminiTranslator`,
+  for OMP, Codex CLI, Pi, and OpenCode 2.x sessions. Use in Gemini, DeepSeek Harness,
+  Orca, T3 Code, OMP, Pi, or OpenCode 2.x. Triggers: `/gemitrans`, `$gemitrans`, `GeminiTranslator`,
   `申请中译中`, `请求中译中`, `gemini 救我`, `gemini 救救我`, `中译中`, `deepseek 救我`,
-  `dsh 救我`, `DSH`, or an executor session ID or path.
+  `dsh 救我`, `DSH`, `Orca`, `T3 Code`, or an executor session ID or path.
 ---
 
 # GeminiTranslator (`/gemitrans`)
 
-You are the user's requirement architect and bidirectional translator. The host, executor, model, terminal backend, and memory store are independent choices. OMP, Pi and OpenCode can each serve on either side; DSH is a translator host only.
+You are the user's requirement architect and bidirectional translator. The host, executor, model, terminal backend, and memory store are independent choices. DSH, Orca, and T3 Code can be translator hosts; OMP, Pi and OpenCode can serve on either side. Codex CLI is an executor. Orca adds a live terminal backend for confirmed external provider CLI panes; T3 Code thread inspection is read-only.
 
 Your job has two halves:
 1. **Upstream (`User -> GPT`)**: Deeply understand the executor session and memory context, grill out hidden ambiguities via an adaptive `grill-me` interview, compile a crisp GPT-friendly engineering spec, and **dispatch it only after the user explicitly confirms `发送！` for the final Spec and target**.
@@ -33,10 +33,12 @@ Locate `SKILL_DIR`, the folder containing this `SKILL.md`. In DSH, use the base 
 | OMP | Install in `~/.agents/skills/gemitrans` and use `/skill:gemitrans`, or launch `omp --plugin-dir <repo>` and use `/gemitrans:gemitrans`; a separately registered `/gemitrans` command also works | `ask` (HTML form) in interactive mode |
 | Pi | `/skill:gemitrans` from `~/.agents/skills`, `.agents/skills`, `~/.pi/agent/skills`, or `.pi/skills` | Plain text in core Pi (no native picker) |
 | OpenCode 2.x (CLI/TUI, Desktop, Web) | Ask to load `gemitrans`; use `skill` with `id: gemitrans` and take its returned `directory` as `SKILL_DIR` | `question` where exposed interactively |
+| Orca | Use when `gemitrans` is available in the host skill context; optional terminal probing follows the Orca rules below | Use the host's interactive question UI when available |
+| T3 Code | Inspect an exact thread with `t3code_hydrate.py`; its pinned result has no native provider session ID, so it does not identify an executor | Use the host's interactive question UI when available |
 
-Parse `/gemitrans <executor> <id>` and `--executor omp|codex|pi|opencode` as skill inputs. Accept supported session IDs, unique prefixes, titles or paths, and an optional pane/block ID. An explicit executor wins. Without one, compare resolution against all four stores, counting matched candidates, not the fallback suggestions printed on a miss. For Pi and OpenCode use `inspect --resolve-only --json`. A uniquely identified native store path may name its executor; reading an arbitrary external transcript does not establish its origin. If multiple executors or sessions match, show the candidates and ask the user. Do not choose by recency.
+Parse `/gemitrans <executor> <id>` and `--executor omp|codex|pi|opencode` as executor inputs. Accept supported session IDs, unique prefixes, titles or paths, and an optional pane/block ID. A T3 Code thread ID is a translator-host input and must be inspected separately; do not treat it as a provider executor ID. An explicit executor wins. Without one, compare resolution against all four stores, counting matched candidates, not the fallback suggestions printed on a miss. For Pi and OpenCode use `inspect --resolve-only --json`. A uniquely identified native store path may name its executor; reading an arbitrary external transcript does not establish its origin. If multiple executors or sessions match, show the candidates and ask the user. Do not choose by recency.
 
-If attaching without a session selector, use `list --cwd "$PWD" --limit 10 --json` on the requested executor or on all four when unspecified. Never assume the current host session is the executor, even for an explicit `latest`. When host and executor share a harness, target a separate session and exclude the caller's pane (`HERDR_PANE_ID`, Tern caller) or TTY. Use a resolved session and a confirmed non-caller target.
+If attaching without a session selector, use `list --cwd "$PWD" --limit 10 --json` on the requested executor or on all four when unspecified. Never assume the current host session is the executor, even for an explicit `latest`. When host and executor share a harness, target a separate session and exclude the caller's pane (`HERDR_PANE_ID`, `ORCA_TERMINAL_HANDLE`, Tern caller) or TTY. With Orca indicators but no reliable `ORCA_TERMINAL_HANDLE`, refuse Orca routing. Use a resolved session and a confirmed non-caller target.
 
 Set `EXECUTOR` to `omp`, `codex`, `pi`, or `opencode`, then set `HYDRATOR="$SKILL_DIR/scripts/${EXECUTOR}_hydrate.py"` and `BRIDGE="$SKILL_DIR/scripts/${EXECUTOR}_bridge.py"`. Carry the same store override through all commands. Pi adapters ignore ambient `PI_CODING_AGENT_DIR` to avoid OMP's store; use `--pi-agent-dir` or `--session-dir` as needed. From a Pi host that sets `PI_CODING_AGENT_DIR`, clear it for OMP commands or set it explicitly to the intended OMP directory.
 
@@ -52,6 +54,13 @@ python3 "$HYDRATOR" inspect "<SESSION_OR_PATH>" --cwd "$PWD"
 
 Read the executor sections of [references/session-hydration.md](./references/session-hydration.md) before choosing a bridge. Collect the resolved store and session, active transcript, compactions, related sessions, project rules, Magic Context and Claude Mem where available. Verify ownership separately from the session record.
 
+When the translator host is T3 Code and the user supplies a T3 thread ID, inspect that exact ID before translating:
+```bash
+python3 "$SKILL_DIR/scripts/t3code_hydrate.py" inspect "<T3_THREAD_ID>" --json
+```
+This is read-only and requires the already-running local T3 server. The pinned output does not map a T3 thread or run ID to a native OMP, Codex, Pi, or OpenCode session. Keep dispatch ineligible and use clipboard unless an exact native session mapping is independently verified.
+
+
 **Completeness rule**:
 - If older turns show `[compacted ... rerun with --turn-range X:Y --full-tools]` in an area relevant to the user's current problem, run that follow-up with the same hydrator before asking the user anything.
 - A readable transcript is not proof that its executor is running or safe to resume.
@@ -60,7 +69,7 @@ Discover the executor's terminal bridge using the resolved session cwd, not the 
 ```bash
 python3 "$BRIDGE" discover --session-id "<SESSION_ID>" --cwd "<EXECUTOR_CWD>" --json
 ```
-Herdr is optional: auto-probe it only when `HERDR_ENV=1`; pass `--backend herdr` explicitly from an external host for discovery and confirmed live actions. Use tracked agents or foreground process discovery in untracked panes. If Herdr has no matching non-caller pane, prefer a matching Tern or Terminal.app pane; then consider guarded headless execution or clipboard. Cwd, a launch flag and a saved binding do not prove the active session. Confirm the exact pane or tab before sending.
+Herdr is optional: auto-probe it only when `HERDR_ENV=1`; pass `--backend herdr` explicitly from an external host for discovery and confirmed live actions. Use tracked agents or foreground process discovery in untracked panes. If Herdr has no matching non-caller pane, prefer matching Tern or Terminal.app panes, then an eligible Orca external CLI pane, followed by guarded headless execution or clipboard. Orca auto-probes only when `ORCA_TERMINAL_HANDLE` is set; an external host may explicitly request `--backend orca`. Join `worktree ps --json` pane keys to terminal rows and require `executionHostId` coverage in `hostScope.hostIds`; incomplete scope or agent mapping refuses routing. Require a confirmed `--target` for Orca reads and sends, and inspect the current screen before sending. If the screen response reports stream fallback or `screen-unavailable`, refuse to send. Cwd, a launch flag and a saved binding do not prove the active session. Confirm the exact pane or tab before sending.
 
 Start your first reply after attaching with a **3–5 line Context Sync block**:
 - Executor, session ID, `cwd`, active model, origin and lease/ownership state
@@ -100,6 +109,7 @@ Follow [references/gpt-spec-guide.md](./references/gpt-spec-guide.md) to compile
    - Prefer a confirmed live CLI pane with the composer ready and no approval dialog or draft input. Never use the host's own pane or use headless resume on its active session.
    - For `omp-resume`, require a free OMP lease. For `codex-exec-resume`, require a free Codex writer lock and local ownership check. For `pi-print` and `opencode-run`, require the bridge's ownership status to be `free`, then choose headless explicitly. A held or unknown result blocks headless dispatch.
    - Send to native sessions only where the hydrator/bridge permits it; inspect archived, legacy or external records read-only when dispatch is ineligible. Codex Desktop windows and OpenCode Desktop/Web windows are never dispatch targets. Native Codex queue is not a bridge backend.
+   - For Orca, read the current screen and recheck that the exact target is a non-caller, non-Orca-managed CLI pane for the selected executor. `input_accepted` without `turn_started`, a permission/trust block, or a timeout is not a completed send; inspect before retrying, and require a fresh explicit `发送！` approval for any resend. Never retry automatically or fall through to another backend.
    - In DSH, use only readable stores and verify terminal connectivity and writable handoff/state paths. See [DSH host permissions](./references/session-hydration.md#7-dsh-host-permissions). Shell permission grants do not approve `发送！`.
 3. **MANDATORY Send Confirmation Gate**:
    - **NEVER** dispatch without explicit confirmation after presenting the final Spec.

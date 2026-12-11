@@ -30,11 +30,11 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from bridge_state import get_handoffs_dir, get_state_file, load_state, now_iso, update_state
 from codex_runtime import same_cwd
 from executor_runtime import caller_pids, caller_ttys, identify, launcher, scan_processes
+import orca_backend
 
-
-SUPPORTED_BACKENDS = ("herdr", "tern", "terminal-app", "omp-resume", "clipboard")
+SUPPORTED_BACKENDS = ("herdr", "tern", "terminal-app", "orca", "omp-resume", "clipboard")
 HERDR_PANE_ID = r"w[0-9A-Za-z]+:p[0-9A-Za-z]+"
-LIVE_BACKENDS = SUPPORTED_BACKENDS[:3]
+LIVE_BACKENDS = ("herdr", "tern", "terminal-app", "orca")
 
 
 def available_candidates(probe):
@@ -817,6 +817,7 @@ def discover_all(
         "herdr": probe_herdr(cwd=cwd, explicit=explicit_backend == "herdr"),
         "tern": probe_tern(cwd=cwd),
         "terminal-app": probe_terminal_app(),
+        "orca": orca_backend.probe("omp", explicit=explicit_backend == "orca", binary=resolve_bin("orca")),
         "omp-resume": probe_omp_resume(session_id=session_id),
         "clipboard": {"backend": "clipboard", "available": True, "candidates": [{"target": "clipboard"}]},
     }
@@ -837,8 +838,8 @@ def discover_all(
     live_order = dict.fromkeys(b for b in (preferred_backend, bound_backend, last_backend, *LIVE_BACKENDS)
                                if b in LIVE_BACKENDS and probes[b]["candidates"])
     ranked: List[str] = list(live_order)
-    for b in (preferred_backend, *SUPPORTED_BACKENDS[3:]):
-        if b in SUPPORTED_BACKENDS[3:] and b not in ranked and probes[b].get("available"):
+    for b in (preferred_backend, *SUPPORTED_BACKENDS[4:]):
+        if b in SUPPORTED_BACKENDS[4:] and b not in ranked and probes[b].get("available"):
             if b == preferred_backend:
                 ranked.insert(0, b)
             else:
@@ -919,11 +920,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_state.add_argument("--json", action="store_true", help="Output JSON")
 
     p_read = sub.add_parser("read-screen", help="Capture live terminal output from an open omp pane")
-    p_read.add_argument("--backend", choices=("herdr", "tern", "terminal-app"), default="", help="Backend (default: remembered/auto)")
+    p_read.add_argument("--backend", choices=("herdr", "tern", "terminal-app", "orca"), default="", help="Backend (default: remembered/auto)")
     p_read.add_argument("--target", default="", help="Pane/block/window:tab ID")
     p_read.add_argument("--session-id", default="", help="Optional session ID for target lookup")
     p_read.add_argument("--cwd", default="", help="Working directory hint")
     p_read.add_argument("--lines", type=int, default=120, help="Trailing lines to return")
+    p_read.add_argument("--json", action="store_true", help="Output JSON")
 
     p_send = sub.add_parser("send", help="Dispatch a confirmed spec/prompt to omp")
     p_send.add_argument("--backend", choices=SUPPORTED_BACKENDS, default="", help="Backend (default: remembered/auto)")
@@ -989,6 +991,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not row:
             print(f"No matching non-caller OMP target for {backend}; discover and pass --target.", file=sys.stderr)
             return 2
+        if backend == "orca":
+            if not args.target:
+                message = "Orca read-screen requires an explicitly confirmed --target handle."
+                print(json.dumps({"ok": False, "backend": backend, "error": message}) if args.json else message, file=sys.stderr)
+                return 2
+            result = orca_backend.read_screen("omp", probe["binary"], args.target, lines=args.lines)
+            if args.json:
+                print(json.dumps({"backend": backend, "target": args.target, **result}, ensure_ascii=False, indent=2))
+            elif result.get("ok"):
+                print(result["screen"])
+            else:
+                print(result.get("error", "Orca screen read failed."), file=sys.stderr)
+            return 0 if result.get("ok") else 1
         if backend == "herdr" and row.get("pid"):
             proc, _ = herdr_omp_process(probe["binary"], row["pane_id"])
             if not proc or proc["pid"] != row["pid"]:
@@ -1049,6 +1064,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         target = args.target
         row = None
         if backend in LIVE_BACKENDS:
+            if backend == "orca" and not args.target:
+                message = "Orca send requires an explicitly confirmed --target handle."
+                print(json.dumps({"ok": False, "backend": backend, "error": message}) if args.json else message, file=sys.stderr)
+                return 2
             if not target:
                 candidates = probe.get("candidates") or []
                 if backend == info["recommended_backend"] and not info["ambiguous_targets"]:
@@ -1077,7 +1096,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(plan, ensure_ascii=False, indent=2))
             return 0
 
-        if backend == "herdr":
+        if backend == "orca":
+            if args.no_enter:
+                res = {"ok": False, "backend": backend, "target": target,
+                       "delivery_status": "not_sent", "error": "Orca prompt sends require Enter; --no-enter is unsupported."}
+            else:
+                wait_seconds = (args.timeout_ms + 999) // 1000 if args.wait else 0
+                res = orca_backend.send("omp", probe["binary"], target, text, wait_seconds=wait_seconds)
+        elif backend == "herdr":
             if row["tracked"]:
                 def still_omp():
                     proc, _ = herdr_omp_process(probe["binary"], row["pane_id"])

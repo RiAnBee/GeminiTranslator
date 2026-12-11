@@ -18,6 +18,7 @@ from codex_bridge import (LIVE, command_result, decoded, error_result, handoff_f
 from codex_runtime import run_command, same_cwd
 from executor_runtime import identify, scan_processes
 from omp_bridge import HERDR_PANE_ID, TERMINAL_LIST_SCRIPT, copy_to_clipboard, read_spec_input, resolve_bin
+import orca_backend
 
 
 def local_tui(proc):
@@ -190,7 +191,8 @@ class Bridge:
             return {name: unavailable("Selected record is read-only.") for name in LIVE}, foreground
         return {"herdr": probe_herdr(self.executor, foreground["herdr"], backend == "herdr"),
                 "tern": probe_tern(self.executor, foreground["tern"]),
-                "terminal-app": probe_terminal(self.executor, processes)}, foreground
+                "terminal-app": probe_terminal(self.executor, processes),
+                "orca": orca_backend.probe(self.executor, explicit=backend == "orca", binary=resolve_bin("orca"))}, foreground
 
     def discover(self, config, session, cwd, backend):
         sid = session.get("session_id")
@@ -238,6 +240,8 @@ class Bridge:
                     and proc["launch_session_id"] == row["launch_session_id"])
 
     def read(self, backend, binary, row, args, still):
+        if backend == "orca":
+            return orca_backend.read_screen(self.executor, binary, row["target"], lines=args.lines)
         target = row["target"]
         if not still():
             return error_result("Foreground process changed. Discover the target again.")
@@ -253,6 +257,11 @@ class Bridge:
         return command_result(rc, out, err, "read-screen") if rc else {"ok": True, "screen": "\n".join(out.splitlines()[-args.lines:])}
 
     def send_live(self, backend, binary, row, text, sid, args, still):
+        if backend == "orca":
+            if args.no_enter:
+                return {"ok": False, "backend": "orca", "target": row["target"],
+                        "delivery_status": "not_sent", "error": "Orca prompt sends require Enter; --no-enter is unsupported."}
+            return orca_backend.send(self.executor, binary, row["target"], text)
         write_handoff = partial(handoff_file, executor=self.executor)
         if not still():
             return error_result("Foreground process changed. Discover the target again.")
@@ -380,6 +389,9 @@ class Bridge:
                 reason = "Multiple CLI panes match; choose --backend and --target." if ambiguous else (
                     probes.get(args.backend, {}).get("reason") or "No matching foreground CLI pane; discover again.")
                 return emit(args, error_result(reason), 2)
+            if backend == "orca" and args.cmd in {"read-screen", "send"} and not args.target:
+                return emit(args, error_result("Orca read/send requires an explicitly confirmed --target handle.",
+                                               backend="orca", target=row["target"]), 2)
             if args.cmd == "send" and not (sid and args.target):
                 return emit(args, error_result("Confirm the session and pane, then pass --session-id and --target."), 2)
         probe = probes[backend]

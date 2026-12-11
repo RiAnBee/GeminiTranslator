@@ -19,8 +19,9 @@ from codex_runtime import (GUI_TEXT, UUID_RE, get_codex_home, probe_ownership,
                            process_identity, run_command, same_cwd, scan_cli_processes)
 from executor_runtime import caller_pids, caller_ttys
 from omp_bridge import HERDR_PANE_ID, TERMINAL_LIST_SCRIPT, copy_to_clipboard, read_spec_input, resolve_bin
+import orca_backend
 
-LIVE = ("herdr", "tern", "terminal-app")
+LIVE = ("herdr", "tern", "terminal-app", "orca")
 HEADLESS = "codex-exec-resume"
 BACKENDS = LIVE + (HEADLESS, "clipboard")
 
@@ -267,11 +268,12 @@ def discover(home, session, cwd, explicit_backend=None):
     ownership = probe_ownership(home, session_id, cwd, snapshot=snapshot)
     eligible = not session_id or session.get("resume_eligible", False)
     probes = ({"herdr": probe_herdr(cwd, explicit_backend == "herdr"), "tern": probe_tern(cwd),
-               "terminal-app": probe_terminal(cwd, snapshot[0])} if eligible else
+               "terminal-app": probe_terminal(cwd, snapshot[0]),
+               "orca": orca_backend.probe("codex", explicit=explicit_backend == "orca", binary=resolve_bin("orca"))} if eligible else
               {name: unavailable("Selected thread is read-only.") for name in LIVE})
     for name, probe in probes.items():
         probe["backend"] = name
-        probe["candidates"].sort(key=lambda c: c["score"], reverse=True)
+        probe["candidates"].sort(key=lambda candidate: candidate.get("score", 0), reverse=True)
     live_order = list(dict.fromkeys(b for b in (binding.get("backend"), saved.get("last_backend"), *LIVE) if b in LIVE))
     name, candidate, ambiguous = None, None, False
     if eligible:
@@ -463,6 +465,8 @@ def terminal_send(binary, candidate, text, session_id, args, still_foreground=No
 
 def read_screen(backend, binary, candidate, lines):
     target = candidate["target"]
+    if backend == "orca":
+        return orca_backend.read_screen("codex", binary, target, lines=lines)
     if backend == "herdr":
         if not same_process(herdr_foreground, binary, candidate):
             return error_result("Foreground Herdr Codex CLI changed; discover again before reading.")
@@ -486,8 +490,8 @@ def read_screen(backend, binary, candidate, lines):
 
 
 def dispatch(backend, binary, candidate, text, home, session_id, cwd, args):
-    if args.wait and backend != "herdr":
-        return 2, error_result("--wait is available only for tracked Herdr agents.")
+    if args.wait and backend not in {"herdr", "orca"}:
+        return 2, error_result("--wait is available only for tracked Herdr agents or Orca --wait-submit.")
     if backend == HEADLESS:
         ownership = probe_ownership(home, session_id, cwd)
         if reason := headless_block(ownership, allow_conflict=args.allow_conflict or args.force):
@@ -501,6 +505,12 @@ def dispatch(backend, binary, candidate, text, home, session_id, cwd, args):
         copied, detail = copy_to_clipboard(text)
         return 0, {"ok": True, "method": "clipboard" if copied else "manual handoff", "submitted": False,
                    "clipboard_copied": copied, "clipboard_detail": detail, "handoff_file": str(path)}
+    if backend == "orca":
+        if args.no_enter:
+            return 2, error_result("Orca prompt sends require Enter; --no-enter is unsupported.", delivery_status="not_sent")
+        wait_seconds = (args.timeout_ms + 999) // 1000 if args.wait else 0
+        result = orca_backend.send("codex", binary, candidate["target"], text, wait_seconds=wait_seconds)
+        return int(not result["ok"]), result
     if backend == "terminal-app":
         result = terminal_send(binary, candidate, text, session_id, args)
         return int(not result["ok"]), result
@@ -614,6 +624,9 @@ def main(argv=None):
             if not ambiguous and args.backend in LIVE and not probes[args.backend]["available"]:
                 message = f"{args.backend}: {probes[args.backend]['reason']}"
             return emit(args, error_result(message), 2)
+        if backend == "orca" and args.cmd in {"read-screen", "send"} and not args.target:
+            return emit(args, error_result("Orca read/send requires an explicitly confirmed --target handle.",
+                                           backend="orca", target=candidate["target"]), 2)
         if args.cmd == "send" and (not sid or not args.target):
             return emit(args, error_result("Confirm the CLI thread and pane, then pass --session-id and --target.",
                                            backend=backend, target=candidate["target"]), 2)

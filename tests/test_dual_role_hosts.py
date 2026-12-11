@@ -4,7 +4,9 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -23,21 +25,52 @@ class HostContractTests(unittest.TestCase):
         description = " ".join(raw.split("description: >-", 1)[1].split())
         self.assertLessEqual(len(description.encode("utf-16-le")) // 2, 500)
         for value in ("GeminiTranslator", "/gemitrans", "$gemitrans", "申请中译中", "请求中译中", "gemini 救我",
-                      "gemini 救救我", "中译中", "deepseek 救我", "dsh 救我", "DSH", "Pi", "OpenCode"):
+                      "gemini 救救我", "中译中", "deepseek 救我", "dsh 救我", "DSH", "Pi", "OpenCode", "Orca", "T3 Code"):
             self.assertIn(value, description)
         self.assertIn("--executor omp|codex|pi|opencode", instructions)
         self.assertRegex(instructions, r"\| OMP \|.*`/skill:gemitrans`.*`omp --plugin-dir <repo>`.*`/gemitrans:gemitrans`.*`ask`")
         self.assertRegex(instructions, r"\| Pi \|.*`/skill:gemitrans`.*Plain text")
         self.assertRegex(instructions, r"\| OpenCode 2\.x.*`skill`.*`id: gemitrans`.*`question`")
+        self.assertIn("With Orca indicators but no reliable `ORCA_TERMINAL_HANDLE`, refuse Orca routing.", instructions)
+        self.assertIn("external host may explicitly request `--backend orca`", instructions)
+        self.assertIn("confirmed `--target`", instructions)
+        self.assertRegex(instructions, r"\| T3 Code \|.*t3code_hydrate.py.*native provider session ID")
         gate = instructions.split("3. **MANDATORY Send Confirmation Gate**:", 1)[1].split("4. **Dispatch on", 1)[0]
         for tool in ("ask_question", "AskUserQuestion", "ask_user_question", "ask", "question"):
             self.assertIn(f"`{tool}`", gate)
         for required in ("empty text field", "`timedOut`", "`timeout: -1`", "`pending: true`", "`[[\"发送！\"]]`",
                          "unanswered `[]`", "cancellation never authorizes dispatch", "ask in plain text"):
             self.assertIn(required, gate)
+        self.assertIn("`input_accepted` without `turn_started`", instructions)
+        self.assertIn("fresh explicit `发送！` approval for any resend", instructions)
         manifest = json.loads((fixture.REPO / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "0.4.0")
-        self.assertIn("--executor omp|codex|pi|opencode", (fixture.REPO / "commands/gemitrans.md").read_text())
+        self.assertEqual(manifest["version"], "0.5.0")
+        command = (fixture.REPO / "commands/gemitrans.md").read_text(encoding="utf-8")
+        self.assertIn("--executor omp|codex|pi|opencode", command)
+        self.assertIn("T3 Code", command)
+        self.assertIn("Orca", command)
+        reference = (fixture.SKILL / "references/orca-t3code.md").read_text(encoding="utf-8")
+        self.assertIn("03d73f1932d9edb85841a0f37ae602948c528900", reference)
+        self.assertIn("38576e11ca947446aa272b45154539762a926c96", reference)
+        for required in ("ORCA_TERMINAL_HANDLE", "paneKey", "omittedHostIds", "turn_started", "input_accepted",
+                         "blocked_permission", "clipboard", "full-access", "thread send"):
+            self.assertIn(required, reference)
+
+    def test_python_entry_point_and_helper_permissions(self):
+        scripts = fixture.SKILL / "scripts"
+        executable_paths = sorted(path for path in scripts.glob("*.py")
+                                  if stat.S_IMODE(path.stat().st_mode) & 0o111)
+        self.assertIn("t3code_hydrate.py", {path.name for path in executable_paths})
+        for path in executable_paths:
+            with self.subTest(script=path.name):
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o755)
+                result = subprocess.run([sys.executable, str(path), "--help"], capture_output=True,
+                                        text=True, timeout=5)
+                self.assertEqual((result.returncode, result.stderr), (0, ""), result.stdout)
+        for name in ("bridge_state.py", "codex_runtime.py", "executor_runtime.py", "orca_backend.py"):
+            with self.subTest(helper=name):
+                self.assertEqual(stat.S_IMODE((scripts / name).stat().st_mode), 0o644)
+
 
 
 class InstallerTests(unittest.TestCase):

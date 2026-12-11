@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0 (2026-12-11)
+
+- Added the shared Orca terminal backend to OMP, Codex, Pi, and OpenCode bridges. It probes only with a reliable caller handle or explicit backend selection, excludes caller and Orca-managed panes, and reports uncertain receipts without retrying.
+- Added read-only T3 Code thread hydration through the existing local server. The pinned output has no native provider session ID, so dispatch remains ineligible and clipboard is recommended.
+- Added pinned Orca/T3 Code contract guidance and offline CLI fixtures. No GUI automation, Orca agent messaging, T3 writes, server startup, or SQLite parsing was added.
+
+
 ## 0.4.0 (2026-12-10)
 
 - Added Pi and OpenCode 2.x as translator hosts and CLI executors, and OMP as a translator host. Retained explicit `发送！` approval across native questions and Pi's plain-text confirmation.

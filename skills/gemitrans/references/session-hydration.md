@@ -1,6 +1,6 @@
 # Deep Session & Memory Hydration Reference
 
-Use this reference when attaching to an OMP, Codex CLI, Pi, or OpenCode 2.x executor. Select the store and verify the terminal target separately.
+Use this reference when attaching to an OMP, Codex CLI, Pi, or OpenCode 2.x executor. Orca routing and T3 Code host hydration are covered in [Orca and T3 Code contracts](./orca-t3code.md). Select the store and verify the terminal target separately.
 
 ---
 
@@ -71,6 +71,7 @@ Only backends with matching non-caller panes rank as live targets. Among them, O
 - **Herdr**: Auto-probes only with `HERDR_ENV=1`; outside it, pass `--backend herdr` to `discover`, `read-screen`, and `send`. Tracked agents use `herdr agent prompt` and `herdr agent read`; untracked panes require foreground OMP from `herdr pane process-info --pane ID`. Exclude `HERDR_PANE_ID`. Resolve blocked dialogs before dispatch.
 - **Tern**: Uses `tern ls --json`, `tern capture <block> --surfaces`, and `tern send <block> paste <text>` + `tern send <block> keys Enter`.
 - **macOS Terminal.app**: Uses `osascript` to discover tabs/processes/TTY. For multi-line specs, copies to clipboard and attempts `Cmd+V` + `Return`; when Accessibility blocks paste, it can write a handoff `.md` and send a single-line `do script` pointer to the confirmed tab. Both routes need working Apple Events.
+- **Orca CLI**: Uses only the documented terminal and worktree JSON CLI. Automatic probing requires `ORCA_TERMINAL_HANDLE`; explicit `--backend orca` is available from an external host. Recheck the explicit target, exclude caller and Orca-managed panes, and treat `input_accepted` as uncertain. See [Orca and T3 Code contracts](./orca-t3code.md).
 - **Sandboxed Hosts (e.g., Antigravity CLI)**: Standard terminal sandboxes deny reads under `~/.omp/` / `~/.local/share/cortexkit/` / `~/.claude-mem/` and daemon sockets (`Tern`, `Herdr`). Running `omp_hydrate.py` / `omp_bridge.py` in those hosts requires sandbox bypass permission (`BypassSandbox`) or allowlisting those commands.
 
 ---
@@ -184,3 +185,5 @@ For every executor, Herdr is optional:
 | Outside Herdr | Outside Herdr | Probe Tern then Terminal.app, guarded headless, and clipboard; Herdr need not be installed. |
 
 Use `discover` then `read-screen --backend <live> --target <pane-or-tab>` to check the exact session and ready composer. Terminal.app refers to a CLI in a verified terminal tab, not an executor GUI. Scope Pi bindings by session directory and OpenCode bindings by canonical DB path; neither overwrites `codex_cli` or OMP state. The Pi and OpenCode clipboard backends write a private `.md` for manual handoff even without a clipboard utility.
+
+Orca terminal identity, caller and managed-pane exclusion, screen-source checks, and delivery receipts are pinned in the [Orca/T3 Code contract reference](orca-t3code.md). For a T3 Code translator host, hydrate only the exact thread ID with `t3code_hydrate.py`; the read-only result cannot select an executor without a separately verified native provider session ID.

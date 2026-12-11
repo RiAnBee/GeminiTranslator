@@ -53,6 +53,15 @@ class TerminalFixture(unittest.TestCase):
         self.terminal_tabs = []
         self.accessibility = True
         self.trace = []
+        self.orca_list_data = {"result": {"terminals": []}}
+        self.orca_worktree_data = {"result": {"worktrees": []}}
+        self.orca_screen = ["current Orca screen"]
+        self.orca_screen_source = "screen"
+        self.orca_receipt = {"accepted": True, "requestId": "request-1",
+                             "prompt": {"stages": ["input_accepted", "turn_started"]}}
+        self.orca_send_returncode = 0
+        self.orca_send_stderr = ""
+        self.orca_send_timeout = False
         self.version = "2.5.1"
         self.headless_started = None
         self.before_version_reply = lambda: None
@@ -95,6 +104,22 @@ class TerminalFixture(unittest.TestCase):
             if not isinstance(out, str):
                 out = json.dumps(out)
             return subprocess.CompletedProcess(argv, 0, out, "")
+        if name == "orca":
+            if args == ("terminal", "list", "--json"):
+                return ok(self.orca_list_data)
+            if args == ("worktree", "ps", "--json"):
+                return ok(self.orca_worktree_data)
+            if ("terminal", "read", "--screen") == args[:3]:
+                terminal = {"tail": self.orca_screen, "status": "running"}
+                if self.orca_screen_source is not None:
+                    terminal["source"] = self.orca_screen_source
+                return ok({"result": {"terminal": terminal}})
+            if args[:2] == ("terminal", "send"):
+                if self.orca_send_timeout:
+                    raise subprocess.TimeoutExpired(argv, kwargs.get("timeout", 15))
+                return subprocess.CompletedProcess(argv, self.orca_send_returncode,
+                                                   json.dumps({"result": {"send": self.orca_receipt}}),
+                                                   self.orca_send_stderr)
 
         if name == "herdr":
             if args == ("agent", "list"):
@@ -152,7 +177,27 @@ class TerminalFixture(unittest.TestCase):
 
     def sent(self, name):
         return [args for binary, args in self.trace if binary == name and
-                (args[0] == "send" or len(args) > 1 and args[1] in ("prompt", "send-text", "send-keys"))]
+                (args[0] == "send" or len(args) > 1 and args[1] in ("prompt", "send-text", "send-keys")
+                 or args[:2] == ("terminal", "send"))]
+
+    def set_orca_terminals(self, rows, *, managed_panes=(), top_level_agents=False):
+        rows = list(rows)
+        host_ids = sorted({row["executionHostId"] for row in rows
+                           if isinstance(row, dict) and isinstance(row.get("executionHostId"), str)
+                           and row["executionHostId"]})
+        self.orca_list_data = {"result": {"terminals": rows,
+                                          "hostScope": {"hostIds": host_ids, "omittedHostIds": []}}}
+        agents = [{"paneKey": key} for key in managed_panes]
+        if top_level_agents:
+            self.orca_worktree_data = {"result": {"agents": agents}}
+        else:
+            self.orca_worktree_data = {"result": {"worktrees": [{"id": "worktree", "agents": agents}]}}
+
+    @staticmethod
+    def orca_terminal(handle, executor, tab_id, leaf_id, *, worktree_id="worktree", cwd=None, **extra):
+        return {"handle": handle, "agentIdentity": executor, "tabId": tab_id, "leafId": leaf_id,
+                "worktreeId": worktree_id, "worktreePath": str(cwd) if cwd else "",
+                "executionHostId": "local-host", **extra}
 
     def install_terminal(self, owner, *, same_harness_caller=False):
         self.enter(mock.patch.object(sys, "platform", "darwin"))
