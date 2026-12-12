@@ -6,7 +6,7 @@
 
 **Put a two-way translator between you and GPT: nail down fuzzy ideas before dispatching, and turn wall-of-jargon replies back into plain language.**
 
-Built first for **Gemini** hosts (Antigravity, Gemini CLI, and friends). Prefer **DeepSeek**? You can now run **[DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deepseek-harness)** (**Desktop App / Web UI / CLI**) in the exact same translator seat—the onlooker in the cover comic has officially joined the team. Multi-model coding harnesses like **OMP**, **Pi**, and **OpenCode 2.x** go a step further: they work on **both sides**—as the translator running Gemini/DeepSeek, or as the executor running GPT.
+Built first for **Gemini** hosts (Antigravity, Gemini CLI, and friends). Prefer **DeepSeek**? You can now run **[DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deepseek-harness)** (**Desktop App / Web UI / CLI**) in the exact same translator seat—the onlooker in the cover comic has officially joined the team. Multi-model coding harnesses like **OMP**, **Pi**, and **OpenCode 2.x** go a step further: they work on **both sides**—as the translator running Gemini/DeepSeek, or as the executor running GPT. In multi-agent setups, it also routes live CLI panes through **[Orca](https://github.com/stablyai/orca)** and inspects **[T3 Code](https://github.com/pingdotgg/t3code)** threads read-only.
 
 ---
 
@@ -83,7 +83,7 @@ Common flags:
 ```
 
 > **Good to know**:
-> - **One default install covers most hosts**: DSH, OMP, Pi, and OpenCode 2.x all scan `~/.agents/skills` out of the box, so plain `./scripts/install.sh` is usually enough. Use `--also-dsh` (`$DSH_HOME/skills`), `--also-pi` (`~/.pi/agent/skills`, automatically avoiding OMP's tree), or `--also-opencode` (`$OPENCODE_CONFIG_DIR/skills` or `~/.config/opencode/skills`) only if you also want their dedicated roots. If DSH uses a custom `DSH_AGENTS_HOME`, pass `--target "$DSH_AGENTS_HOME/skills"`.
+> - **One default install covers most hosts**: DSH, OMP, Pi, OpenCode 2.x, and **Orca** all scan `~/.agents/skills` out of the box, and **T3 Code** delegates to its underlying provider roots—so plain `./scripts/install.sh` is usually enough with no extra flags. Use `--also-dsh` (`$DSH_HOME/skills`), `--also-pi` (`~/.pi/agent/skills`, automatically avoiding OMP's tree), or `--also-opencode` (`$OPENCODE_CONFIG_DIR/skills` or `~/.config/opencode/skills`) only if you also want their dedicated roots. If DSH uses a custom `DSH_AGENTS_HOME`, pass `--target "$DSH_AGENTS_HOME/skills"`.
 > - **Codex CLI users**: Driving Codex CLI from another host only needs the default install; `--also-codex` is only for installing the skill inside Codex itself.
 > - **OMP plugin debug**: Run `omp --plugin-dir ./GeminiTranslator` (also registers `/gemitrans:gemitrans`).
 
@@ -117,12 +117,12 @@ You rarely need to name the executor explicitly—when a path, ID, or name match
 
 To keep adding new hosts, executors, terminals, and memory stores without tangling them together, the workflow protocol and local helper scripts sit on four independent axes:
 
-| Axis | Role | Built In (`v0.4.0`) | Contributions Welcome |
+| Axis | Role | Built In (`v0.5.0`) | Contributions Welcome |
 |---|---|---|---|
-| **Frontend translator host** | Load `/gemitrans` and show interactive confirmation | **Gemini** (Antigravity / Gemini CLI), **DSH** (Desktop App / Web UI / CLI), **OMP**, **Pi**, **OpenCode 2.x** | Native triggers and confirmation UIs for more desktop apps & IDEs |
-| **Executor hydrator** | Read long-session history, branches, and subagents (read-only) | **`omp` (`oh-my-pi`)**, **Codex CLI**, **Pi**, **OpenCode 2.x** (SQLite) | `Claude Code` and other executors |
+| **Frontend translator host** | Load `/gemitrans` and show interactive confirmation | **Gemini** (Antigravity / Gemini CLI), **DSH** (Desktop App / Web UI / CLI), **OMP**, **Pi**, **OpenCode 2.x** (also usable inside **Orca / T3 Code** via supported hosts) | Native triggers and confirmation UIs for more desktop apps & IDEs |
+| **Executor hydrator** | Read long-session history, branches, and subagents (read-only) | **`omp` (`oh-my-pi`)**, **Codex CLI**, **Pi**, **OpenCode 2.x** (SQLite), **T3 Code** (read-only via running server) | `Claude Code` and other executors |
 | **Memory & context** | Pull in long-term memory and compacted history | **Magic Context**, **Claude Mem**, **OMP & Codex native memory**, Pi `SYSTEM.md` | Other local SQLite / MCP memory stores |
-| **Terminal / UI bridge** | Locate live panes, dispatch safely, read screen, save prefs | **Herdr** (optional), **Tern**, **macOS Terminal.app**, lock/ownership-guarded headless resumes, **clipboard fallback** | `iTerm2`, `WezTerm`, `tmux`, `Zellij`, Linux terminals |
+| **Terminal / UI bridge** | Locate live panes, dispatch safely, read screen, save prefs | **Herdr** (optional), **Tern**, **Orca** (optional, external CLI panes), **macOS Terminal.app**, lock/ownership-guarded headless resumes, **clipboard fallback** | `iTerm2`, `WezTerm`, `tmux`, `Zellij`, Linux terminals |
 
 ### Who Can Sit on Which Side?
 
@@ -136,6 +136,8 @@ Because multi-model coding harnesses let you log into Gemini, DeepSeek, or GPT f
 | **Pi (`pi-coding-agent`)** | Yes (`/skill:gemitrans`, plain-text `发送！`) | Yes (`pi_hydrate.py` / `pi_bridge.py`) | Isolates `PI_CODING_AGENT_DIR` so OMP's store never collides |
 | **OpenCode 2.x** | Yes (`skill` tool + single-select `question`) | Yes (`opencode_hydrate.py` / `opencode_bridge.py`) | Local CLI/TUI targets only; Desktop & Web windows untouched |
 | **Codex CLI** | — (optional `--also-codex` self-install) | Yes (`codex_hydrate.py` / `codex_bridge.py`) | Targets Codex CLI only; Desktop App logs are read-only |
+| **Orca** | Yes (scans `~/.agents/skills` / OMP roots; auto-excludes caller pane) | Live terminal bridge (`--backend orca`) for external CLI panes | Non-Orca-managed CLI panes only; no GUI or orchestration writes |
+| **T3 Code** | Yes (via underlying Claude / Codex / Antigravity / ACP hosts) | Read-only hydration (`t3code_hydrate.py`) + clipboard handoff | Uses `t3 thread show` on a running server; no `thread send` or SQLite reads |
 
 Want to add a new adapter? Follow the script interfaces under `skills/gemitrans/scripts/` and add offline fixture tests—see [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -165,6 +167,9 @@ Want to add a new adapter? Follow the script interfaces under `skills/gemitrans/
 * **OpenCode 2.x (`opencode_hydrate.py`)**
   * Reads `$XDG_DATA_HOME/opencode/opencode.db` (default `~/.local/share/opencode/opencode.db`, overridable via `--db` / `--data-dir`) via a private snapshot + SQLite `mode=ro` without modifying `-wal` / `-shm` sidecars—extracting `session_v2`, `session_message`, `session_part`, worktrees, and child sessions, with read-only inspection for legacy v1 DBs and JSON exports.
 
+* **T3 Code (`t3code_hydrate.py`)**
+  * Takes an explicit thread ID and calls only `t3 thread show --json` against an already-running local server to inspect thread metadata, worktree/branch, bounded messages, and pending request counts—never starting a server, calling `t3 thread send`, or parsing SQLite directly. Because the pinned output does not expose a native provider session ID, it stays read-only and recommends clipboard handoff (see [orca-t3code.md](skills/gemitrans/references/orca-t3code.md)).
+
 ### 2. Multi-Terminal Live Bridges
 
 Whenever an executor terminal is already open, the bridge dispatches straight into that live pane so you can watch GPT work in place without restarting the session. **Herdr is completely optional**: whether the host or executor is inside Herdr, outside Herdr, or Herdr isn't installed at all, discovery prioritizes backends with real matching panes—an empty Herdr probe inside `HERDR_ENV=1` never shadows a live Tern or Terminal.app pane.
@@ -179,15 +184,16 @@ Backend preferences and per-session bindings live in `~/.config/gemitrans/state.
 |---|---|---|---|
 | **`herdr`** | Auto-detected inside Herdr (`HERDR_ENV=1`); pass `--backend herdr` from standalone hosts | `herdr agent read` / `pane read` | `herdr agent prompt` (skips agents waiting in `blocked` state by default) |
 | **`tern`** | Active Tern daemon and pane detected | `tern capture --surfaces` | `tern send paste` + `Enter` (auto-excludes the caller's own pane) |
+| **`orca`** | Auto-detected inside Orca (`ORCA_TERMINAL_HANDLE`); pass `--backend orca` externally | `orca terminal read --screen` | `orca terminal send --enter` (excludes caller & Orca-managed panes; checks permission/trust prompts first; never retries uncertain receipts) |
 | **`terminal-app`** | Running `Terminal.app` on macOS | `osascript` tab `contents` | `pbcopy` + `Cmd+V` + `Return`; falls back to a handoff `.md` + one-line `do script` pointer if Accessibility is off |
 | **`omp-resume`** | `omp session lease` confirms free | Read `.jsonl` directly | `omp -p --resume <id>` (refuses by default while a live TUI holds the lease) |
 | **`clipboard`** | Universal fallback | — | Saves handoff `.md` and copies to the system clipboard |
 
 #### Codex CLI, Pi & OpenCode 2.x Bridges
 
-* **Live terminal panes (primary)**: `codex_bridge.py`, `pi_bridge.py`, and `opencode_bridge.py` all support **Herdr** (including external `--backend herdr` and untracked process/pane discovery), **Tern**, and **macOS Terminal.app**, automatically excluding the caller's own pane so same-harness sessions never send to themselves. The `Terminal.app` route is covered by offline mocks and AppleScript compilation checks; live macOS use needs Apple Events and Accessibility permissions.
+* **Live terminal panes (primary)**: `codex_bridge.py`, `pi_bridge.py`, and `opencode_bridge.py` all support **Herdr** (including external `--backend herdr` and untracked process/pane discovery), **Tern**, **Orca** (via shared `orca_backend.py`, non-Orca-managed external CLI panes only), and **macOS Terminal.app**, automatically excluding the caller's own pane so same-harness sessions never send to themselves. The `Terminal.app` route is covered by offline mocks and AppleScript compilation checks; live macOS use needs Apple Events and Accessibility permissions.
 * **Why `codex queue` isn't a default backend**: Isolated checks on **Codex CLI 0.171.0** showed `codex queue` depends heavily on background daemon state—returning exit code `0` even when `--no-daemon` or a closed TUI leaves items stuck pending—so it is omitted to avoid mistaking enqueueing for delivery.
-* **Headless resumes & fallback**: `codex-exec-resume`, `pi-print` (`pi -p --session`), and `opencode-run` (`opencode run --standalone --session`) must be selected explicitly and only run when ownership/lock checks confirm free; **`clipboard`** handoff `.md` files work anywhere. Full observed boundaries live in [session-hydration.md](skills/gemitrans/references/session-hydration.md).
+* **Headless resumes & fallback**: `codex-exec-resume`, `pi-print` (`pi -p --session`), and `opencode-run` (`opencode run --standalone --session`) must be selected explicitly and only run when ownership/lock checks confirm free; **`clipboard`** handoff `.md` files work anywhere. Full observed boundaries live in [session-hydration.md](skills/gemitrans/references/session-hydration.md) and [orca-t3code.md](skills/gemitrans/references/orca-t3code.md).
 
 ---
 
@@ -195,7 +201,7 @@ Backend preferences and per-session bindings live in `~/.config/gemitrans/state.
 
 ### Running Tests & Manual Probes
 
-The test suite runs completely offline using temporary fixtures and mock CLIs—never touching real sessions or databases (DSH, Pi, and OpenCode 2.x compatibility are verified offline against [pinned upstream commits](CONTRIBUTING.md#pinned-dual-role-contracts)):
+The test suite runs completely offline using temporary fixtures and mock CLIs—never touching real sessions or databases (DSH, Pi, OpenCode 2.x, Orca, and T3 Code compatibility are verified offline against [pinned upstream commits](CONTRIBUTING.md#pinned-dual-role-contracts)):
 
 ```bash
 python3 -m py_compile skills/gemitrans/scripts/*.py tests/*.py
@@ -221,6 +227,10 @@ python3 skills/gemitrans/scripts/pi_hydrate.py list --cwd "$PWD"
 python3 skills/gemitrans/scripts/pi_bridge.py discover --cwd "$PWD" --json
 python3 skills/gemitrans/scripts/opencode_hydrate.py list --cwd "$PWD"
 python3 skills/gemitrans/scripts/opencode_bridge.py discover --cwd "$PWD" --json
+
+# Orca / T3 Code: explicitly probe external Orca CLI panes, or inspect a T3 thread read-only
+python3 skills/gemitrans/scripts/omp_bridge.py discover --cwd "$PWD" --backend orca --json
+python3 skills/gemitrans/scripts/t3code_hydrate.py inspect "<THREAD_ID>" --json
 ```
 
 ### Permissions at a Glance
@@ -247,6 +257,7 @@ GeminiTranslator/
 │   ├── references/
 │   │   ├── gpt-spec-guide.md
 │   │   ├── grill-protocol.md
+│   │   ├── orca-t3code.md
 │   │   └── session-hydration.md
 │   └── scripts/
 │       ├── bridge_state.py
@@ -259,8 +270,10 @@ GeminiTranslator/
 │       ├── omp_hydrate.py
 │       ├── opencode_bridge.py
 │       ├── opencode_hydrate.py
+│       ├── orca_backend.py
 │       ├── pi_bridge.py
-│       └── pi_hydrate.py
+│       ├── pi_hydrate.py
+│       └── t3code_hydrate.py
 ├── scripts/install.sh
 ├── tests/
 │   ├── bridge_fixtures.py
@@ -270,8 +283,10 @@ GeminiTranslator/
 │   ├── test_gemitrans.py
 │   ├── test_opencode_adapter.py
 │   ├── test_opencode_hydration.py
+│   ├── test_orca_adapter.py
 │   ├── test_pi_adapter.py
-│   └── test_pi_hydration.py
+│   ├── test_pi_hydration.py
+│   └── test_t3code_adapter.py
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
 ├── LICENSE
