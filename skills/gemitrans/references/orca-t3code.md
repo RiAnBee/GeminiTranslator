@@ -31,6 +31,10 @@ Reviewed `pingdotgg/t3code@38576e11ca947446aa272b45154539762a926c96`. The latest
 
 The pinned result exposes T3 thread, project/worktree, branch, message, pending-request and provider-instance fields. It does not expose a native provider session ID or a driver mapping. `providerInstanceId` and T3 run IDs are not treated as native session IDs. The report therefore sets `dispatch_eligible: false`, recommends `clipboard`, and emits exact OMP, Codex, Pi and OpenCode hydrator command forms with explicit verified-ID/store placeholders. None may run until a separate source establishes that native mapping. Pending request counts and question IDs are reported; approval details are unavailable.
 
+## Goal handoff boundary
+
+Orca's Goal display and T3's provider Goal UI do not create a generic cross-agent Goal API. Keep Goal state with the provider-native session and use [goal-adapters.md](goal-adapters.md) to decide whether a native command is available. The T3 hydrator remains read-only; `thread send` is not a Goal bridge and can answer a pending question. Orca terminal routing remains separate from Orca orchestration writes.
+
 ## Deliberate cuts
 
 No GUI/Web automation, private Orca sockets or runtime tokens, Orca-managed-agent messaging, Orca worktree mutation, T3 `thread send`, T3 server startup, or T3 SQLite parsing. Offline tests use mocked documented CLI output only; live receipt timing, permissions, and the temporary T3 MCP session are not exercised.

@@ -187,3 +187,5 @@ For every executor, Herdr is optional:
 Use `discover` then `read-screen --backend <live> --target <pane-or-tab>` to check the exact session and ready composer. Terminal.app refers to a CLI in a verified terminal tab, not an executor GUI. Scope Pi bindings by session directory and OpenCode bindings by canonical DB path; neither overwrites `codex_cli` or OMP state. The Pi and OpenCode clipboard backends write a private `.md` for manual handoff even without a clipboard utility.
 
 Orca terminal identity, caller and managed-pane exclusion, screen-source checks, and delivery receipts are pinned in the [Orca/T3 Code contract reference](orca-t3code.md). For a T3 Code translator host, hydrate only the exact thread ID with `t3code_hydrate.py`; the read-only result cannot select an executor without a separately verified native provider session ID.
+
+Before compiling a long-running handoff, read the selected host's Goal phase with its native status surface when one exists. A session-scoped send authorization does not resolve an active or paused Goal, target ambiguity, permission dialog, or uncertain receipt; those cases still require a fresh decision.

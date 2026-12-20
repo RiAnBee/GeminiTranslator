@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0 (2026-12-21)
+
+- Preserve the user's exact words in the `Input Ledger` and separate them from active requirements. The translator clarifies goals, constraints, and acceptance; stack and implementation choices stay with the executor by default.
+- Put an `Autonomy boundary` in every Spec: resolve in-scope issues, pause only when a defined blocker affects acceptance, and avoid speculative design and unrelated security audits.
+- Check Goal separately for long-running tasks and use the [host-specific Goal contract](skills/gemitrans/references/goal-adapters.md). Users can waive repeat confirmations for the same action in the current session. Send and Goal permissions stay separate, and neither is saved to disk.
+- Sync the Chinese and English READMEs and update the `Send Confirmation Gate` test anchor without changing the approval checks.
+
 ## 0.5.0 (2026-12-11)
 
 - Added the shared Orca terminal backend to OMP, Codex, Pi, and OpenCode bridges. It probes only with a reliable caller handle or explicit backend selection, excludes caller and Orca-managed panes, and reports uncertain receipts without retrying.

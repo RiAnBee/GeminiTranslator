@@ -1,40 +1,76 @@
 # Adaptive `grill-me` Protocol
 
-This protocol prevents two opposite failure modes:
-- **Under-grilling**: sending a vague prompt to GPT-6.x, causing it to hallucinate requirements and over-refactor unrelated code.
-- **Over-grilling**: torturing the user with 8 rounds of trivia when the task is small or already answered by the repo.
+`grill-me` 只解决会改变需求结果的歧义。它不是固定的问卷，也不负责替代 Goal 控制。
 
-## 1. Pre-Question Homework (Mandatory)
+## 1. 提问前先查事实
 
-Before asking the user ANY question:
-1. Read the hydrated executor transcript and matching compaction summaries, notes, Magic Context, and Claude Mem entries.
-2. Check the current workspace (`git status`, `git diff`, relevant files via search/read).
-3. Eliminate every question whose answer is already determined by existing code, prior turns, or project `AGENTS.md` rules.
+在问用户之前：
 
-## 2. Complexity Triage
+1. 读已附加的 executor transcript、相关 compaction、session memory、项目规则和已有 notes。
+2. 查看当前 workspace、相关文件和已知 diff。
+3. 读取目标宿主的状态：session ownership、Goal phase、pending question、目标 pane 或 TTY。
+4. 删除所有已经能从事实中回答的问题。
 
-| Task Shape | Depth | Max Questions per Turn | Total Turns Target |
-|---|---|---|---|
-| **Quick lane** (single-file fix, clear repro, follow-up nudge, or user says "直接发") | Light | 0–2 | 0–1 turn |
-| **Standard feature / refactor** | Medium | 1–2 | 1–3 turns |
-| **Deep grill lane** (new architecture, cross-module contract, high-risk migration, vague goal) | Thorough | 1–2 | Until decision tree is resolved or user exits |
+用户的上下文、原话和现有约束优先于模板问题。不要为了走流程重新问一遍已知答案。
 
-## 3. Questioning Discipline
+## 2. 选择提问深度
 
-1. **Follow the dependency tree**: Ask upstream structural decisions (e.g., data model, compatibility boundary, failure policy) before downstream details (e.g., naming, formatting).
-2. **One to two sharp questions per turn**: Never dump a 10-item questionnaire wall.
-3. **Provide recommended defaults**: Every question should include a crisp default recommendation so the user can answer effortlessly (`1a, 2 按默认` or `都按推荐`).
-4. **Use interactive choice UI wisely**:
-   - Use `ask_question`, `AskUserQuestion`, DSH's `ask_user_question`, OMP's interactive `ask` (HTML form), or OpenCode 2.x's `question` for discrete choices. Use stable labels in DSH; an unanswered, skipped, dismissed, or timed-out question is not a choice.
-   - Pi has no core picker. Ask in concise numbered plain text there, in any host without a picker, or when the answer needs free-form details.
-5. **Respect the escape hatch**: If the user says `够了`, `直接出`, `按默认走`, or `skip`, stop interviewing immediately, state the remaining assumptions explicitly in the Spec's `Assumptions` block, and proceed to Step 4.
-6. **Separate defaults from send approval**: Present the final Spec and the exact executor, session, and target before asking for `发送！`. Never preselect approval. DSH timed questions use `timeout: -1` for this gate; OMP `ask` uses an initially empty text field and rejects `timedOut`; OpenCode `question` requires a submitted, nonempty answer. With no picker, wait for `发送！` in a new user message. Skipping the interview does not approve dispatch.
+| 任务 | 做法 |
+| --- | --- |
+| Quick lane：局部、明确、验收清楚 | 0–2 个问题；能直接编译就不问 |
+| Standard lane：有一个边界或接口选择 | 只问决定边界的上游问题 |
+| Deep lane：长程、跨模块、目标含糊 | 按依赖顺序，每轮 1–2 个高价值问题，直到目标、范围、失败行为和验收锁定 |
 
-## 4. Done Criteria Before Leaving `grill-me`
+任务越大，问题应越少而越关键。不要把技术栈、类名、文件名和未来扩展当作默认问题；这些通常属于执行工程师。
 
-You are ready to compile the Spec when these 5 items are locked down (either explicitly answered or covered by inspected facts/agreed defaults):
-1. **Target behavior & non-goals** (what must change AND what must NOT change)
-2. **Affected boundary / files / interfaces**
-3. **Failure & edge-case behavior** (how errors/conflicts/empty states behave)
-4. **Verification criterion** (exact test, build, or command GPT must pass before stopping)
-5. **Constraints from project rules and the executor's memory**
+## 3. 问题写法
+
+- 每个问题只解决一个决策。
+- 给推荐默认值，让用户可以回答“按推荐”。
+- 先问结果、范围和权限，再问实现偏好。
+- 发现答案在代码、会话或项目规则里，自己读取，不问用户。
+- 只把会改变实现、验收、目标或副作用的问题列入未决项。
+
+可用的推荐形式：
+
+```text
+1. 这次保持现有 API，还是允许改公开接口？推荐：保持现有 API。
+2. 范围内的路径已排除，只剩一个需要写入生产数据的方案：授权这次写入，还是先交付不依赖它的部分？推荐：不写入，明确哪一项仍未完成。
+```
+
+用户说 `够了`、`直接出`、`按默认走` 或 `skip` 时立刻收口，把采用的默认项和剩余假设写进 Spec（仅在存在硬冲突或触及红线时再补问一句）；发送门禁仍独立处理。
+
+## 4. Goal 是独立问题
+
+满足以下任意两项，或用户直接说“持续推进 / 多轮迭代 / 直到完成”，就检查长程任务：跨阶段、跨多个文件或工具、需要反复运行测量、最终交付报告或迁移、路径会随证据变化但终点可定义。
+
+单独询问：
+
+> 这个任务会跨多个阶段或多轮迭代。要不要为当前会话启用 Goal，围绕同一个可验证目标持续推进？
+>
+> 推荐：启用。也可以暂不启用。
+
+先读当前 Goal 状态：
+
+- `active`：展示目标，询问继续、换目标或暂不启用。
+- `paused`：询问恢复、放弃后换目标或暂不启用。
+- `completed / dropped`：确认新 Goal 属于当前会话。
+- 未知：停止创建，不猜状态。
+
+不要把这个问题混进普通歧义清单，也不要静默 drop 旧 Goal。按 [goal-adapters.md](./goal-adapters.md) 使用目标宿主已核实的入口；没有原生入口就使用纯文本 Long-running objective。
+
+## 5. 离开 `grill-me` 的条件
+
+以下内容已经明确或已被事实覆盖，就编译 Spec：
+
+1. 目标结果和明确的非目标。
+2. 实际边界：文件、会话、目标、权限和副作用。
+3. 失败、冲突、空状态和不确定回执的处理。
+4. 能证明完成的验收命令或观察条件。
+5. 执行 Agent 的实现自由度，以及必须停下报告的变化。
+
+## 6. 发送确认独立于访谈
+
+问完并不等于授权发送。默认展示最终 Spec、executor、session、backend 和 target，等待当前 Spec 的 `发送！`。当前翻译会话中已有明确的同类自动发送授权时，可显示一行可见回执后发送；授权不覆盖换目标、换后端、Goal 冲突、审批弹窗、用户改口或不确定的 receipt。
+
+DSH 的 timeout、pending、skip 和取消不构成确认；OMP 的空文本、timeout 和取消不构成确认；OpenCode 只接受已提交且内容精确为 `发送！` 的答案；无 picker 时等待用户新消息。发送结果只按实际 receipt 报告，不能把 `input_accepted` 写成 `turn_started`。

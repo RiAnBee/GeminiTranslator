@@ -29,7 +29,7 @@ flowchart LR
 
 * **You own the intent and the final call**: Business trade-offs, red lines, and whether a spec gets dispatched stay firmly in your hands.
 * **The translator aligns, compiles, and explains**:
-  * **Upstream (you → GPT)**: Reads the live session and memory first, runs a sharp `grill-me` interview to surface hidden ambiguity, and compiles a tight, verifiable engineering spec. **Shows the full spec and sends only after you explicitly confirm `发送！` (“Send!”).**
+  * **Upstream (you → GPT)**: Reads the session and memory, asks only about ambiguities that affect the result, and writes a verifiable spec. By default, it shows the full spec and target and waits for `发送！` (“Send!”).
   * **Downstream (GPT → you)**: Inspects the live terminal screen, session transcript, and workspace diff, then strips out padding and jargon to report what changed, where the risks are, and what to decide next.
 * **GPT focuses purely on execution**: With a crisp work order and explicit acceptance criteria, it spends its compute implementing and verifying instead of guessing what you meant.
 
@@ -42,12 +42,15 @@ Because the translator host is decoupled from executors, terminal bridges, and m
 1. **Catch Up Before Asking (Deep Hydration)**
    Even if you call the translator halfway through a 50-turn session, it reads the active branch history, compaction summaries, external memories (Magic Context / Claude Mem), and project rules first—never asking blind questions.
 2. **Never Ask What the Repo Already Knows (Adaptive `grill-me`)**
-   Facts living in the codebase or transcript are checked automatically. Small tweaks take 0–2 quick checks; larger changes walk the decision tree 1–2 high-leverage questions at a time, always with recommended defaults. Say “enough” or “go with your recommendation” anytime to wrap up immediately.
-3. **Nothing Ships Until You Confirm (Spec Compile & Send Gate)**
-   Turns agreed decisions into a concise engineering spec (objective, allowed/off-limits files, core invariants, required verification). You review the full spec first, and **nothing dispatches until you explicitly select or reply `发送！` (“Send!”)**—in hosts like DSH that support timed prompts, a timeout or skipped prompt never triggers a send.
-4. **Four-Part Plain-Language Debrief (Output Interpreter)**
-   Staring at a cryptic GPT summary? Ask the translator to check the live session and report back in four parts:
-   **Plain-language bottom line → Jargon decoded → Spec compliance & shortcut audit → Next decisions**.
+   The translator looks up what it can in the repo and transcript. Small changes take 0–2 key questions; larger changes take 1–2 questions per round, with a recommendation. Say “enough” or “go with your recommendation” to skip the remaining optional questions.
+3. **Keep Your Words and the Active Requirements Separate (`Input Ledger`)**
+   Your original wording is kept verbatim. Longer input travels with the Spec; short, unambiguous input stays in the current conversation. The executor follows the requirement layer, so offhand examples don't become instructions. The translator sets out goals, permissions, constraints, and acceptance criteria; the executor chooses the stack and implementation by default.
+4. **Keep Moving Within Scope (`Autonomy boundary`)**
+   The executor handles errors, test regressions, and small decisions. It notes unrelated old warnings without turning the task into a refactor or security audit. It pauses only the affected work when a blocker such as missing authorization or conflicting requirements prevents acceptance.
+5. **Approve Long-Running Goals and Sends Separately**
+   For long-running work, the translator asks separately whether to enable Goal and follows the [host-specific rules](skills/gemitrans/references/goal-adapters.md). If native Goal support is unverified, the objective goes in the Spec. Sending waits for `发送！` by default; timeouts and skips never count as approval. You can waive repeat confirmations for the same kind of send or Goal creation in this session. Each permission is revocable and isn't saved to disk. Target checks, existing Goal conflicts, approval dialogs, and uncertain receipts still apply.
+6. **Get a Plain-Language Debrief**
+   The translator checks the session, leads with the result, then says what changed and what was verified. It gives options only when you still have a decision to make.
 
 ---
 
@@ -117,7 +120,7 @@ You rarely need to name the executor explicitly—when a path, ID, or name match
 
 To keep adding new hosts, executors, terminals, and memory stores without tangling them together, the workflow protocol and local helper scripts sit on four independent axes:
 
-| Axis | Role | Built In (`v0.5.0`) | Contributions Welcome |
+| Axis | Role | Built In (`v0.6.0`) | Contributions Welcome |
 |---|---|---|---|
 | **Frontend translator host** | Load `/gemitrans` and show interactive confirmation | **Gemini** (Antigravity / Gemini CLI), **DSH** (Desktop App / Web UI / CLI), **OMP**, **Pi**, **OpenCode 2.x** (also usable inside **Orca / T3 Code** via supported hosts) | Native triggers and confirmation UIs for more desktop apps & IDEs |
 | **Executor hydrator** | Read long-session history, branches, and subagents (read-only) | **`omp` (`oh-my-pi`)**, **Codex CLI**, **Pi**, **OpenCode 2.x** (SQLite), **T3 Code** (read-only via running server) | `Claude Code` and other executors |
@@ -255,6 +258,7 @@ GeminiTranslator/
 ├── skills/gemitrans/
 │   ├── SKILL.md
 │   ├── references/
+│   │   ├── goal-adapters.md
 │   │   ├── gpt-spec-guide.md
 │   │   ├── grill-protocol.md
 │   │   ├── orca-t3code.md

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "gemitrans",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "GeminiTranslator (/gemitrans): Clarify requirements, confirm dispatch, and explain results from OMP, Codex CLI, Pi, or OpenCode 2.x. Translator hosts: Gemini, DeepSeek Harness, Orca, T3 Code, OMP, Pi, and OpenCode. 申请中译中 / 请求中译中 / gemini 救我 / deepseek 救我 / dsh 救我。",
   "author": {
     "name": "Donglin",

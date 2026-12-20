@@ -35,16 +35,23 @@ class HostContractTests(unittest.TestCase):
         self.assertIn("external host may explicitly request `--backend orca`", instructions)
         self.assertIn("confirmed `--target`", instructions)
         self.assertRegex(instructions, r"\| T3 Code \|.*t3code_hydrate.py.*native provider session ID")
-        gate = instructions.split("3. **MANDATORY Send Confirmation Gate**:", 1)[1].split("4. **Dispatch on", 1)[0]
+        gate = instructions.split("\n### Send Confirmation Gate\n", 1)[1].split("4. **Dispatch on", 1)[0]
         for tool in ("ask_question", "AskUserQuestion", "ask_user_question", "ask", "question"):
             self.assertIn(f"`{tool}`", gate)
-        for required in ("empty text field", "`timedOut`", "`timeout: -1`", "`pending: true`", "`[[\"发送！\"]]`",
-                         "unanswered `[]`", "cancellation never authorizes dispatch", "ask in plain text"):
+        for required in (
+            "A timeout, cancellation, dismissal, empty answer, or pending DSH question is not approval.",
+            "`timeout: -1`",
+            "`pending: true`",
+            "with an empty text field and reject `timedOut`",
+            'accept only a submitted single answer of `发送！` represented as `[["发送！"]]`',
+            "unanswered `[]`, dismissal, timeout, cancellation, or tool failure never approves",
+            "Without a picker, ask in plain text and wait for explicit `发送！` from the user for the current Spec and target",
+        ):
             self.assertIn(required, gate)
         self.assertIn("`input_accepted` without `turn_started`", instructions)
         self.assertIn("fresh explicit `发送！` approval for any resend", instructions)
         manifest = json.loads((fixture.REPO / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "0.5.0")
+        self.assertEqual(manifest["version"], "0.6.0")
         command = (fixture.REPO / "commands/gemitrans.md").read_text(encoding="utf-8")
         self.assertIn("--executor omp|codex|pi|opencode", command)
         self.assertIn("T3 Code", command)

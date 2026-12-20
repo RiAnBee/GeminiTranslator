@@ -1,62 +1,145 @@
-# GPT-6.x / Astra Spec Compilation & Output Translation Guide
+# GPT Spec 编译指南
 
-GPT-6.x models (including GPT-6.2 Astra) have a high reasoning ceiling but respond poorly to conversational fluff, unstated constraints, and open-ended "improve this" phrasing. Compile every upstream prompt like a strict engineering work order.
+这份指南把用户输入编译成执行 Agent 能直接使用的工作说明。它不是固定工单模板；按任务大小保留必要部分。目标是减少信息损失，同时给执行工程师足够的实现空间。
 
----
+## 1. 编译顺序
 
-## 1. Upstream Spec Template (Translator Host → Executor)
+### 1.1 先保留来源
 
-Adapt length to the task (omit unused sections for tiny fixes, keep every relevant constraint explicit):
+在内部建立一份 `Source Layer`，保留用户本轮原话。口语、ASR 误识别、跳跃表达、重复和情绪都先留着。可能的听写修正写成候选，不要直接替换原词。
 
-```markdown
-### Objective
-<One concrete sentence stating the exact end-state and why.>
+### 1.2 再建立需求账本
 
-### Context Anchors (from repo / session / memory)
-- Existing behavior & key files: `<path>:<symbol>`
-- Prior decision / constraint carried over: <...>
-
-### Scope & Boundaries
-- **Allowed / Target files**: `<paths>`
-- **Non-goals (DO NOT touch / DO NOT refactor)**: <explicitly forbid drive-by rewrites>
-
-### Requirements & Invariants
-1. <Exact behavior / contract / edge case>
-2. <Compatibility / error-handling rule>
-3. <Any explicit assumption agreed with the user>
-
-### Required Verification
-- Run `<exact command(s)>` after final edit and report exact observed pass/fail counts.
-- Do not claim verified unless executed after the last edit.
-
-### Response Contract (Mandatory at end of your reply)
-End your response with 3 concise bullets:
-1. **Changes**: files edited and what changed.
-2. **Assumptions / Risks**: any assumption made or edge case left unverified.
-3. **Next Decision**: whether anything requires user sign-off.
+```text
+R1 目标：<结果>（source: <原文位置>）
+R2 必须保留：<约束>（source: <原文位置>）
+R3 不要做：<边界>（source: <原文位置>）
+R4 验收：<可观察条件>（source: 用户明示 / 仓库事实 / 翻译官推断）
+R5 未决：<只有会改变结果的歧义>
+R6 推断：<翻译官补充；不得写成用户原话>
 ```
 
-### Style Rules for Upstream Specs
-- **Imperative and falsifiable**: Replace `"make it clean and fast"` with `"extract helper X; keep p95 < Y or zero extra queries"`.
-- **Pin negative boundaries**: GPT-6.x loves unrequested abstraction or reformatting surrounding code. Explicitly state what NOT to refactor.
-- **Carry context forward**: If the executor already tried Approach A and failed (observed during hydration), explicitly state `"Approach A already failed because X; do not retry A."`
-- **Language**: Write the Spec in clear technical English or crisp Chinese matching the codebase/session language (English specs with exact identifiers/paths often reduce ambiguity on code-heavy GPT-6.x tasks, while preserving Chinese domain terms literally in quotes).
-- **Name the execution boundary**: Record the selected executor and session, not just the translator host or model. A headless dispatch returns in the bridge rather than an open pane. No dispatch until the user approves the current Spec and exact target with `发送！`.
+当前生效指令以 `Requirement Layer` 为准。`Source Layer` 只用来查漏和消歧；随口举例、反例或情绪性吐槽不构成新需求。
 
----
+需求逐条注明来源，事实、仓库约束和翻译官推断分别标注。推断不冒充用户指令或授权。原文里的「必须 / 不要 / 只有 / 如果 / 暂时」以及不确定语气必须保留，不能磨平。
 
-## 2. Downstream Output Translation Contract (GPT -> User)
+### 1.3 最后编译一份当前 Spec
 
-When translating GPT's output back to the user ("中译中"), strip away defensive padding and verbose reasoning chains. Structure your translation into 4 parts:
+不要把原文、摘要、旧 Spec 和新 Spec 全部并列发送。执行者只需要一份当前 Spec；任务长、输入口语化或翻译存在实质推断时，附上完整 Source Layer 或相关原句。
 
-1. **人话结论**：
-   - 一句话说清：这轮成功了吗？改完能跑吗？还差什么？
-2. **实际动作与黑话翻译**：
-   - 把 GPT 的长篇抽象描述（如架构术语、类型推导、多轮自言自语）转成具体的**“哪个文件、改了什么逻辑、为什么这么改”**。
-3. **Spec 对账与风险审计**：
-   - 对照上一版 Spec 逐条核对：
-     - 是否只读到了存档、旧版本或共享数据库？能否从已确认的 CLI 窗格核对当前输出？
-     - 要求的验证命令到底跑了没有？（区分“真跑了全过”与“只跑了部分/仅静态检查”）
-     - 有没有擅自扩大改动范围或引入未商量过的假设？
-4. **下一步建议（选择题）**：
-   - 给出 2–3 个清晰可执行的选择（例如：直接采纳并结束 / 让它补跑某某测试 / 我起草一条纠偏 Spec 让它回退某处过度设计）。
+## 2. Spec 模板
+
+```markdown
+### Outcome
+<一句话写最终结果；包含为何要做。>
+
+### Source of truth
+- Requirement Layer（当前生效指令）: <R1/R2/...>
+- Source Layer（只供查漏与消歧，不产生新要求）: <完整原话，或说明已保留在当前会话>
+- Repository/session facts: <path:symbol, session state, or verified evidence>
+
+### Requirements
+1. <可观察的目标行为>
+2. <必须保留的兼容性或用户约束>
+3. <失败、空状态、边界输入的行为>
+
+### Constraints and permissions
+- Allowed files / targets: <实际范围>
+- Do not touch: <真的会改变结果的边界>
+- Permissions: <可读、可写、可发送、可启动 Goal 的范围>
+
+### Open decisions
+- <只列会改变结果且确实没有答案的问题>
+- <没有则写 `None`>
+
+### Acceptance
+- <完成后用户能观察到什么>
+- <必要时写数字、输入、顺序或输出契约>
+
+### Autonomy boundary
+- Executor chooses: <范围内由执行者决定的技术栈、架构和局部实现>
+- Translator has fixed: <用户或仓库已锁定的选择，或经核实唯一可行或明确最优的选择；注明依据>
+- Continue by default: 自己解决范围内的报错和本次改动引出的测试回归，核实可查的事实，按仓库惯例补足小逻辑、做可逆的小取舍。沿用原验收标准，不跳过相关失败。与任务无关的历史告警或范围外旧测试失败，只在 `Assumptions / Risks` 记一句，继续推进，不请示，也不修范围外的文件。
+- Security review: 只有任务明确涉及安全、隐私、数据完整性或高后果的外部操作时，才把安全审查作为主线。普通功能开发保留必要防护，不借安全名义扩范围、加无关校验或停下主线。
+- Stop and report only if: 下列情况确实卡住既定验收。
+  1. 必须执行未获授权的不可逆或破坏性外部操作。
+  2. 两条用户要求无法同时满足，且取舍会影响结果。
+  3. 必需的凭证、权限或外部信息经已授权途径核实后仍无法取得。
+  4. 必须扩大范围或改变公开接口、数据契约。
+  5. 合理的范围内路径都已尝试或有证据排除，仍无法达成验收。首选方案失败、重复同一次尝试或猜测有风险，都不能证明走不通。
+- Ask once: 只暂停受阻部分，做完不受影响的工作。一次说清具体报错或冲突、试过的路径及结果、两个实际选项。只有一种解阻办法时，另一项是保留原边界，并明确哪一项仍未完成。
+
+### Verification
+- Run: `<覆盖改动行为的命令或测试>`
+- Report: exact observed result, including failures or unverified items.
+
+### Response contract
+End the executor's reply with:
+1. **Changes**: files and observable behavior changed.
+2. **Assumptions / Risks**: actual assumptions or unverified edges.
+3. **Next Decision**: only if user input is needed.
+```
+
+每份发给执行者的 Spec 都带上 `Autonomy boundary`，短任务也不能省。其他段落按需取舍：小修复可以合并需求和验收；长程任务写明 Goal objective 与完成条件，沿用同一套停问红线。
+
+## 3. 翻译规则
+
+### 写清楚结果，不替工程师选路径
+
+把“优化一下”改成可观察结果，例如“保持 API 和数据语义，降低当前导入路径的 p95 延迟，并用现有基准证明变化”。不要凭经验增加 Rust、Redis、模块数量、未来扩展、全量审计或新文档。
+
+技术实现只有三种来源可以锁定：用户明确指定、仓库兼容性已经锁定、或有可核实证据证明唯一可行或明确最优。否则写入 `Executor chooses`。
+
+### 写正面动作，删掉无效防御
+
+把“不要进行不必要的复杂重构”改成“保持改动限于受影响路径，采用能满足验收的最小实现”。遇到范围内的报错，先排查并解决；触发 Spec 的停问红线才请用户决定。
+
+只保留会改变下一步的边界。重复的 `NEVER`、假设性威胁、未来可能用到的抽象和固定审计清单都删掉。
+
+### 让下游模型自己选择实现
+
+执行 Agent 在既定范围和验收内自行选实现。若完成任务必须改变已约定的目标、范围、公开契约或用户锁定的实验设计，按 `Autonomy boundary` 先确认，不要事后告知。
+
+### 验收要匹配风险
+
+静态改名跑项目规定的 typecheck/lint/compile；行为改动跑覆盖该行为和调用者的测试；用户点名输入顺序、错误态或边界时逐项验证。不要把全量测试、全仓扫描、哈希校验和回归矩阵当默认仪式。
+
+## 4. 完整原文的附带条件
+
+以下情况附 `Source Layer` 或相关原句：
+
+- 语音转写、长口语或大段跳跃表达。
+- 中间藏有硬约束、否定、条件、优先级或授权。
+- 翻译官做了合并、消歧或实质推断。
+- 用户明确要求不遗漏或保留原话。
+
+一条简短、明确、没有条件的输入可以只发需求账本。内部仍保留原文，以便中途回查。
+
+## 5. Goal 和发送不是同一件事
+
+长程任务先独立询问是否启用 Goal。发现 active 或 paused Goal 时先读取状态并让用户决定继续、恢复、替换或放弃；不能静默 drop 后创建。
+
+发送默认需要用户对当前 Spec 和当前目标输入 `发送！`。用户在本翻译会话中明确授权同类动作后，可以减少重复询问，但授权不跨 session、不跨动作类型，也不覆盖目标歧义、旧 Goal 冲突、权限弹窗、换后端和不确定回执。
+
+## 6. 正反例
+
+### Spec
+
+**坏 Spec**：用 Rust 重写 CSV 导入。先做全仓安全审计，给每层补校验，见到告警就停。
+
+**好 Spec（节选）**：
+
+> - Source Layer（只供查漏和消歧）：「CSV 导入碰上空行就全挂了，跳过空行就行。Rust 我就随口一说，接口别动。用一份带空行的 CSV 验一下。」
+> - Requirement Layer（来自原话）：跳过 CSV 中的空行，正常导入其余行；保持接口不变。用含空行的 CSV 验证。
+> - Autonomy boundary：技术栈和实现由执行者决定；范围内的问题自己解决，只有需改公开接口、缺权限、需求冲突或合理路径走不通时才停问。
+
+### 中译中
+
+- 先说完成、部分完成还是受阻。
+- 根据会话和实际检查交代改动、验证结果及未验证项。
+- 删掉编造的故事和套话免责，保留影响判断的限制。
+- 只有还需要用户决定时才给选项。
+
+**坏中译中**：我跟导入器掰了半天手腕，它终于肯跳过空行了，其他行也照常导入。导入测试过了 12 项，没跑全套。当然，测试过了也不代表万无一失。
+
+**好中译中**：CSV 导入已能跳过空行，其余行正常导入。导入测试 12 项通过，未跑全套。
