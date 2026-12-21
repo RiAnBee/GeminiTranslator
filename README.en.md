@@ -12,7 +12,7 @@ Built first for **Gemini** hosts (Antigravity, Gemini CLI, and friends). Prefer 
 
 ## Why Put a Translator in the Middle?
 
-High-ceiling models like **GPT-6.x (e.g. GPT-6.2 Astra)** are formidable builders, yet collaborating with them directly often creates friction on both ends:
+High-ceiling models like **GPT-6.x (e.g. GPT-6.3 Astra / GPT-6.2 Sol)** are formidable builders, yet collaborating with them directly often creates friction on both ends:
 
 * **Leave one detail unsaid, and it starts freelancing**: Any unstated assumption invites quiet scope creep, unsolicited refactors, or edits outside the files you meant to touch.
 * **Finish a task, get a wall of jargon**: Replies often leap over reasoning steps and stack dense engineering terms—leaving you squinting at three screens just to figure out what actually changed and whether tests really ran.
@@ -39,18 +39,18 @@ Because the translator host is decoupled from executors, terminal bridges, and m
 
 ## What It Feels Like in Practice
 
-1. **Catch Up Before Asking (Deep Hydration)**
-   Even if you call the translator halfway through a 50-turn session, it reads the active branch history, compaction summaries, external memories (Magic Context / Claude Mem), and project rules first—never asking blind questions.
+1. **Catch Up Fast, and Stay Honest About Gaps (Deep Hydration)**
+   Even halfway through a 50-turn, 50 MB session, the translator locates exact UUIDs directly, reads the active branch history, compaction summaries, external memories (Magic Context / Claude Mem), and project rules—and explicitly calls out any skipped or unavailable layer in `Context Sync` instead of pretending everything loaded.
 2. **Never Ask What the Repo Already Knows (Adaptive `grill-me`)**
-   The translator looks up what it can in the repo and transcript. Small changes take 0–2 key questions; larger changes take 1–2 questions per round, with a recommendation. Say “enough” or “go with your recommendation” to skip the remaining optional questions.
-3. **Keep Your Words and the Active Requirements Separate (`Input Ledger`)**
-   Your original wording is kept verbatim. Longer input travels with the Spec; short, unambiguous input stays in the current conversation. The executor follows the requirement layer, so offhand examples don't become instructions. The translator sets out goals, permissions, constraints, and acceptance criteria; the executor chooses the stack and implementation by default.
-4. **Keep Moving Within Scope (`Autonomy boundary`)**
-   The executor handles errors, test regressions, and small decisions. It notes unrelated old warnings without turning the task into a refactor or security audit. It pauses only the affected work when a blocker such as missing authorization or conflicting requirements prevents acceptance.
-5. **Approve Long-Running Goals and Sends Separately**
-   For long-running work, the translator asks separately whether to enable Goal and follows the [host-specific rules](skills/gemitrans/references/goal-adapters.md). If native Goal support is unverified, the objective goes in the Spec. Sending waits for `发送！` by default; timeouts and skips never count as approval. You can waive repeat confirmations for the same kind of send or Goal creation in this session. Each permission is revocable and isn't saved to disk. Target checks, existing Goal conflicts, approval dialogs, and uncertain receipts still apply.
-6. **Get a Plain-Language Debrief**
-   The translator checks the session, leads with the result, then says what changed and what was verified. It gives options only when you still have a decision to make.
+   The translator checks the codebase and session history first. Small changes take 0–2 sharp questions; big ones stay at 1–2 high-leverage questions per turn with recommended defaults. Say “enough” or “go with your default” to wrap up questioning immediately—without silently skipping the Goal check or send confirmation.
+3. **Keep Your Words Intact, Leave Engineering Calls to the Engineer (`Input Ledger` & Clues Split)**
+   Long spoken or messy prompts stay verbatim in `Source Layer`, while active requirements live in `Requirement Layer`—so offhand examples and venting never sneak in as hard specs. Anything the translator digs up during investigation goes into `Evidence / Observed Clues`, keeping stack, architecture, and implementation calls with the executor by default.
+4. **Keep Pushing Within Scope, Pause Only on Real Red Lines (`Autonomy boundary`)**
+   Every outgoing Spec carries an explicit autonomy boundary: the executor resolves in-scope errors, regressions from its own edits, and local trade-offs on its own; unrelated legacy warnings get a one-line note instead of derailing into unsolicited refactors or security audits. It pauses only the blocked slice when hitting real walls like unauthorized destructive actions, conflicting requirements, missing credentials, public contract changes, or exhausted local paths.
+5. **Separate Gates for Long-Running Goals and Dispatch—With Session-Scoped Trust**
+   Long-running tasks get a separate Goal check that inspects existing Goal state via [host-specific adapters](skills/gemitrans/references/goal-adapters.md) (including fast read-only `goal-status` for OMP) so active or paused Goals are never silently overwritten. Dispatch still waits for explicit `发送！` by default, while letting you grant revocable, in-session shortcuts for same-action sends or Goal creation—never saved to disk, always keeping a full Spec audit trail, and never bypassing target checks, Goal conflicts, approval dialogs, or uncertain receipts.
+6. **Get a Human Debrief, Not a Robot Status Dump**
+   Downstream translation reads the live pane and diff, strips away GPT's jargon, weird storytelling, and boilerplate disclaimers, and talks to you like a sharp teammate—leading with what actually happened, what changed, whether tests really ran, and only offering choices when there's still a real decision left.
 
 ---
 
@@ -120,7 +120,7 @@ You rarely need to name the executor explicitly—when a path, ID, or name match
 
 To keep adding new hosts, executors, terminals, and memory stores without tangling them together, the workflow protocol and local helper scripts sit on four independent axes:
 
-| Axis | Role | Built In (`v0.6.0`) | Contributions Welcome |
+| Axis | Role | Built In (`v0.7.0`) | Contributions Welcome |
 |---|---|---|---|
 | **Frontend translator host** | Load `/gemitrans` and show interactive confirmation | **Gemini** (Antigravity / Gemini CLI), **DSH** (Desktop App / Web UI / CLI), **OMP**, **Pi**, **OpenCode 2.x** (also usable inside **Orca / T3 Code** via supported hosts) | Native triggers and confirmation UIs for more desktop apps & IDEs |
 | **Executor hydrator** | Read long-session history, branches, and subagents (read-only) | **`omp` (`oh-my-pi`)**, **Codex CLI**, **Pi**, **OpenCode 2.x** (SQLite), **T3 Code** (read-only via running server) | `Claude Code` and other executors |
@@ -153,8 +153,9 @@ Want to add a new adapter? Follow the script interfaces under `skills/gemitrans/
 ### 1. Read-Only Deep Hydrators
 
 * **OMP (`omp_hydrate.py`)**
+  * Resolves exact UUIDs directly without scanning every transcript, bounds header previews to 82 lines / 128 KiB (supporting OMP v3 title slots), and provides lightweight `--resolve-only` metadata plus read-only `goal-status` on the active branch.
   * Checks live ownership via `omp session lease --json`.
-  * Walks `parentId` backward to reconstruct the active JSONL branch (separating abandoned `/tree` branches), extracting `compaction` summaries, `branch_summary`, latest `context_notes`, `todo` state, model/reasoning changes, and linked subagents.
+  * Walks `activeLeafId` / `parentId` backward to reconstruct the active JSONL branch (separating abandoned `/tree` branches), extracting `compaction` summaries, `branch_summary`, persisted Goal state, latest `context_notes`, `todo` state, model/reasoning changes, and linked subagents.
   * Preserves user prompts, assistant replies, and memories in full while collapsing oversized tool outputs from older turns with exact `--turn-range START:END --full-tools` pointers.
   * Pulls in **Magic Context** (`~/.local/share/cortexkit/magic-context/`), **Claude Mem** (`~/.claude-mem/claude-mem.db` with local port `37728` fallback), **OMP native memory** (`~/.omp/agent/memories*.db`), and workspace rules (`AGENTS.md` / `GEMINI.md` / `CLAUDE.md`).
 
@@ -215,9 +216,10 @@ python3 -m unittest discover -s tests -v
 Probe your local setup directly:
 
 ```bash
-# OMP: list sessions / hydrate / discover terminals (add --backend herdr outside Herdr)
+# OMP: list sessions / hydrate / read persisted Goal / discover terminals (add --backend herdr outside Herdr)
 python3 skills/gemitrans/scripts/omp_hydrate.py list --cwd "$PWD"
 python3 skills/gemitrans/scripts/omp_hydrate.py inspect "<SESSION_ID>" --cwd "$PWD"
+python3 skills/gemitrans/scripts/omp_hydrate.py goal-status "<SESSION_ID>" --json
 python3 skills/gemitrans/scripts/omp_bridge.py discover --cwd "$PWD" --json
 
 # Codex CLI: list sessions / hydrate / discover terminals (override with --codex-home)

@@ -12,7 +12,7 @@
 
 ## 为什么需要一位翻译官？
 
-以 **GPT-6.x（如 GPT-6.2 Astra）** 为代表的高上限模型干重活很猛，但日常合作往往两边都累：
+以 **GPT-6.x（如 GPT-6.3 Astra / GPT-6.2 Sol）** 为代表的高上限模型干重活很猛，但日常合作往往两边都累：
 
 * **需求少写半句，它就开始自己加戏**：只要有一条隐含前提没钉死，GPT 很容易顺手扩写范围、顺便重构周边代码，甚至改到你根本不想动的边界。
 * **干完活吐出一篇论文，你只想知道改了啥**：它的回复常跳过关键推理，堆满抽象术语和工程黑话，扫完三屏还是拿不准它到底改对没有、有没有偷懒跳测试。
@@ -39,18 +39,18 @@ flowchart LR
 
 ## 用起来是什么体验？
 
-1. **先摸清现场，再开口说话（深度水合）**
-   哪怕一个会话已经跑了几十轮，第一次请翻译官介入，它也会先通读活跃分支历史、压缩摘要、外部记忆（Magic Context / Claude Mem）和项目规则，绝不拿着半截信息瞎问。
-2. **能查到的事，绝不烦你（自适应 `grill-me`）**
-   代码库和会话记录里查得到的事，翻译官自己查。小改动问 0–2 个关键问题；复杂改动每轮问 1–2 个会影响结果的问题，并给推荐选项。说「够了 / 按推荐走」就跳过剩下的非必要追问。
-3. **保留原话，单列生效需求（`Input Ledger`）**
-   原话逐字保留。长段口述随 Spec 附上，简短清楚的输入留在当前会话。执行端按需求层办事，随口举例不算新增指令。翻译官写清目标、权限、约束和验收，技术栈和实现默认由执行端决定。
-4. **范围内自己解决（`Autonomy boundary`）**
-   报错、测试回归和小取舍由执行端处理。无关的旧告警只记一笔，不扩大范围做重构或安全审计。只有撞上未获授权、需求冲突等红线且影响验收时，才暂停受阻部分。
-5. **长程 Goal 和发送分开确认**
-   长程任务单独问是否启用 Goal，按[各宿主的 Goal 规则](skills/gemitrans/references/goal-adapters.md)交接；没核实到原生 Goal 就把长程目标写进 Spec。投递默认等你确认「发送！」，超时或跳过都不算同意。你可以分别授权本会话内的同类发送或 Goal 创建免重复确认；授权可以撤回，不落盘，也不绕过目标核对、旧 Goal 冲突、权限弹窗或不确定回执。
-6. **把执行结果翻成人话**
-   翻译官直接读现场，先说结果，再讲实际改动和验收证据。还有事需要你拍板时才列选项。
+1. **先摸清现场，缺什么老实说（深度水合 + 秒级定位）**
+   哪怕会话已经跑了几十轮、JSONL 滚到五六十 MB，第一次介入也会优先按 UUID 秒级定位并通读活跃分支历史、压缩摘要、外部记忆（Magic Context / Claude Mem）和项目规则；万一哪一层没读到或跳过，会在 `Context Sync` 里明说，绝不装作全读完了瞎问。
+2. **能自己查到的事，绝不烦你（自适应 `grill-me`）**
+   代码库和会话记录里找得到的事实，翻译官自己翻。小改动 0–2 句快进；大改动顺着依赖每轮只丢 1–2 个真会影响结果的问题，并附推荐默认。聊够了一句「够了 / 按推荐走」立刻收口——但喊停追问不会顺手跳过 Goal 检查或发送确认。
+3. **保住你的原话，不替工程师瞎拍板（`Input Ledger` + 线索隔离）**
+   你的大段口述或语音输入会原封不动留在 `Source Layer`，生效要求单列在 `Requirement Layer`，随口举的例子和吐槽不会被当成新指令；翻译官自己查出来的代码线索和建议单独放进 `Evidence / Observed Clues`，技术栈、架构和实现路径默认留给执行端拍板。
+4. **遇到小问题自己推，真撞红线才停下（`Autonomy boundary`）**
+   每份发出去的 Spec 都自带清晰的自主边界：范围内的报错、改出来的测试失败和小取舍，执行端自己解决往前推；无关的历史告警记一句就好，别借“安全审计”或“代码整洁”的名义跑偏加戏；只有撞上未授权的不可逆操作、需求真打架、缺权限、必须改公开接口或合理路子全走不通时，才暂停受阻那一块来问你。
+5. **长程 Goal 和发送分两道门，信得过了也能放权**
+   长程任务会单独问一句开不开 Goal，按[各宿主 Goal 适配规则](skills/gemitrans/references/goal-adapters.md)查清旧 Goal 冲突再动手（OMP 支持 `goal-status` 秒级只读探查）。发送默认等你亲手回「发送！」；磨合顺了也可以在本会话里分别放权“写好直接发”或“长程直接开 Goal”——只在当前会话生效、随时能撤、不落盘，也照样留底完整 Spec，绝不越过目标核对、旧 Goal 冲突、审批弹窗或不确定回执。
+6. **像个靠谱队友一样讲人话（下行“中译中”）**
+   翻译官直接读现场和 diff，把 GPT 满屏的黑话、诡异口语 story 和套话免责全剥掉，也不端着冷冰冰的机器战报腔——一开口先说成了没、动了啥、验没验过、有没有埋坑，真有事要你拍板才给选项。
 
 ---
 
@@ -120,7 +120,7 @@ cd GeminiTranslator
 
 为了方便继续接更多客户端、执行引擎和记忆库，项目把**工作流协议**与**本地脚本**拆成了四个正交扩展面：
 
-| 扩展面 | 负责什么 | 当前已内置（`v0.6.0`） | 欢迎共建的方向 |
+| 扩展面 | 负责什么 | 当前已内置（`v0.7.0`） | 欢迎共建的方向 |
 |---|---|---|---|
 | **前端翻译宿主** | 加载 `/gemitrans`、展示交互式确认 | **Gemini**（Antigravity / Gemini CLI）、**DSH**（Desktop App / Web UI / CLI）、**OMP**、**Pi**、**OpenCode 2.x**（亦可在 **Orca / T3 Code** 内通过受支持宿主使用） | 更多桌面端 / IDE 原生入口与确认 UI |
 | **执行端水合器** | 只读解析长会话历史、分支与子代理 | **`omp` (`oh-my-pi`)**、**Codex CLI**、**Pi**、**OpenCode 2.x**（SQLite）、**T3 Code**（通过运行中 server 只读） | `Claude Code` 等更多执行引擎 |
@@ -153,8 +153,9 @@ cd GeminiTranslator
 ### 1. 只读深度水合器
 
 * **OMP（`omp_hydrate.py`）**
+  * 完整 UUID 优先直定位单文件，读头限定 82 行 / 128 KiB 并兼容 OMP v3 标题槽，数十 MB 的长会话也能秒级定位；另提供 `--resolve-only` 轻量元数据模式和 `goal-status` 活跃分支只读 Goal 探查。
   * 通过 `omp session lease --json` 识别会话是否正被活 TUI 占用。
-  * 沿 `parentId` 反向还原 JSONL 活跃主链（自动剥离 `/tree` 切走的废弃分支并另行提示），提取 `compaction` 摘要、`branch_summary`、最新 `context_notes`、`todo`、模型/思考档位变化及关联子代理。
+  * 沿 `activeLeafId` / `parentId` 反向还原 JSONL 活跃主链（自动剥离 `/tree` 切走的废弃分支并另行提示），提取 `compaction` 摘要、`branch_summary`、持久化 Goal、最新 `context_notes`、`todo`、模型/思考档位变化及关联子代理。
   * 完整保留用户提问、助手回复和记忆，只折叠较早轮次里的超长工具输出，并给出 `--turn-range START:END --full-tools` 精确回溯参数。
   * 一并读取 **Magic Context**（`~/.local/share/cortexkit/magic-context/`）、**Claude Mem**（`~/.claude-mem/claude-mem.db` 及本地 `37728` 端口回退）、**OMP 原生记忆**（`~/.omp/agent/memories*.db`）和工作区规则文件（`AGENTS.md` / `GEMINI.md` / `CLAUDE.md`）。
 
@@ -215,9 +216,10 @@ python3 -m unittest discover -s tests -v
 想手动探一下本机环境和会话，直接跑对应脚本即可：
 
 ```bash
-# OMP：列出会话 / 深度水合 / 探测终端（Herdr 外调用可加 --backend herdr）
+# OMP：列出会话 / 深度水合 / 仅查持久化 Goal / 探测终端（Herdr 外调用可加 --backend herdr）
 python3 skills/gemitrans/scripts/omp_hydrate.py list --cwd "$PWD"
 python3 skills/gemitrans/scripts/omp_hydrate.py inspect "<SESSION_ID>" --cwd "$PWD"
+python3 skills/gemitrans/scripts/omp_hydrate.py goal-status "<SESSION_ID>" --json
 python3 skills/gemitrans/scripts/omp_bridge.py discover --cwd "$PWD" --json
 
 # Codex CLI：列出会话 / 深度水合 / 探测终端（可用 --codex-home 指定目录）

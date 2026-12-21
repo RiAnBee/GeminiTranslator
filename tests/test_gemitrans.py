@@ -193,6 +193,7 @@ class HydrateTests(unittest.TestCase):
         self.assertEqual(details["active_model"], "openai-codex/gpt-6.2-astra")
         self.assertEqual(details["thinking_level"], "max")
         self.assertEqual(details["session_name"], "Payment Idempotency Refactor")
+        self.assertEqual(details["persisted_goal"]["status"], "none")
         self.assertEqual(details["context_notes"]["latest"], "Keep ledger_entries immutable.")
         self.assertEqual(len(details["compactions"]), 1)
         self.assertEqual(len(details["branch_summaries"]), 1)
@@ -216,6 +217,81 @@ class HydrateTests(unittest.TestCase):
         self.assertEqual(len(data["magic_context"]["user_memories"]), 1)
         self.assertEqual(len(data["claude_mem"]["observations"]), 1)
         self.assertEqual(len(data["omp_memories"]["entries"]), 1)
+
+    def _inspect_json(self, *args):
+        with mock.patch("builtins.print") as printed:
+            rc = omp_hydrate.main([*args, "--sessions-dir", str(self.sessions_dir.parent), "--json"])
+        return rc, json.loads(printed.call_args.args[0])
+
+    def test_resolve_only_uses_v3_title_without_opening_unrelated_transcripts(self) -> None:
+        write_jsonl(self.session_file, [
+            {"type": "title", "v": 1, "title": "Updated title"},
+            {"type": "session", "version": 3, "id": self.session_id, "title": "Old title", "cwd": str(self.project_dir)},
+            {"type": "message", "id": "large", "parentId": None, "message": {"role": "assistant", "content": "x" * 200_000}},
+            {"type": "message", "id": "user", "parentId": "large", "message": {"role": "user", "content": "After byte limit"}},
+        ])
+        open_path = Path.open
+
+        def open_only_target(path, *args, **kwargs):
+            if path != self.session_file:
+                raise AssertionError(f"Unexpected session open: {path}")
+            return open_path(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", open_only_target), mock.patch.object(
+            omp_hydrate, "reconstruct_session_tree", side_effect=AssertionError("Unexpected transcript read")
+        ):
+            rc, data = self._inspect_json("inspect", self.session_id, "--resolve-only")
+        self.assertEqual(rc, 0)
+        self.assertEqual(data["session"]["title"], "Updated title")
+        self.assertEqual(data["session"]["cwd"], str(self.project_dir))
+        self.assertEqual(data["session"]["first_user_preview"], "")
+        self.assertEqual(set(data["not_read"]), {"transcript", "magic_context", "claude_mem", "goal", "lease", "omp_memories", "project_docs"})
+        rc, titled = self._inspect_json("inspect", "updated title", "--resolve-only")
+        self.assertEqual((rc, titled["session"]["session_id"]), (0, self.session_id))
+
+    def test_goal_status_replays_active_leaf_not_last_physical_goal(self) -> None:
+        header = {"type": "session", "version": 3, "id": self.session_id}
+        goal = {"id": "goal-1", "objective": "Validate handoff", "tokensUsed": 10,
+                "timeUsedSeconds": 3, "createdAt": 1, "updatedAt": 2}
+        active = {"type": "mode_change", "id": "active", "parentId": None, "mode": "goal",
+                  "data": {"goal": {**goal, "status": "active"}}}
+        paused = {"type": "mode_change", "id": "paused", "parentId": "active", "mode": "goal_paused",
+                  "data": {"goal": {**goal, "status": "paused"}}}
+        dropped = {"type": "mode_change", "id": "drop", "parentId": "active", "mode": "none"}
+        late = {"type": "model_usage", "id": "late", "parentId": "drop", "activeLeafId": "paused"}
+        def updated(status, mode):
+            return {**paused, "mode": mode, "data": {"goal": {**goal, "status": status}}}
+
+        cases = [([], "active"), ([paused, dropped, late], "paused"),
+                 ([paused, dropped], "none"), ([{**late, "activeLeafId": None}], "none"),
+                 ([updated("budget-limited", "goal")], "budget-limited"),
+                 ([updated("complete", "goal_paused")], "complete")]
+        for tail, expected in cases:
+            with self.subTest(status=expected, tail=tail):
+                rows = [header, active, *tail]
+                write_jsonl(self.session_file, rows)
+                before = self.session_file.read_bytes()
+                rc, payload = self._inspect_json("goal-status", str(self.session_file))
+                self.assertEqual((rc, payload["session_id"], payload["status"]), (0, self.session_id, expected))
+                self.assertEqual(payload.get("goal", {}).get("objective"), goal["objective"] if expected != "none" else None)
+                self.assertEqual(self.session_file.read_bytes(), before)
+
+    def test_goal_status_distinguishes_invalid_or_missing_state(self) -> None:
+        header = {"type": "session", "version": 3, "id": self.session_id}
+        incomplete = {"type": "mode_change", "id": "bad", "parentId": None, "mode": "goal", "data": {"goal": {"status": "active"}}}
+        for rows, expected in [([header], "none"), ([{**header, "version": 2}], "unknown"), ([header, incomplete], "unknown")]:
+            with self.subTest(rows=rows):
+                write_jsonl(self.session_file, rows)
+                rc, payload = self._inspect_json("goal-status", self.session_id)
+                self.assertEqual((rc, payload["status"]), (0, expected))
+        write_jsonl(self.session_file, [header])
+        with self.session_file.open("a", encoding="utf-8") as fh:
+            fh.write('{"type":"mode_change"')
+        rc, payload = self._inspect_json("goal-status", self.session_id)
+        self.assertEqual((rc, payload["status"]), (0, "unknown"))
+        rc, payload = self._inspect_json("goal-status", "latest")
+        self.assertEqual(rc, 2)
+        self.assertEqual(payload["candidates"], [])
 
     def test_ambiguous_prefix_fails_cleanly(self) -> None:
         with mock.patch.dict(os.environ, {"PI_CODING_AGENT_DIR": str(self.agent_dir)}, clear=False):

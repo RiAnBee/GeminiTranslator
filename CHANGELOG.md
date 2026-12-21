@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0 (2026-12-21)
+
+- Speed up OMP session lookup by full UUID and bound v3 header scans. Add metadata-only `inspect --resolve-only` and read-only `goal-status`, which replays the active branch.
+- Separate `Evidence / Observed Clues` from requirements. Name unread or incomplete layers in Context Sync, and retain the exact Spec or a link to its handoff file even on pre-authorized sends.
+- Rewrite the Skill guidance and both READMEs in a more natural voice.
+
 ## 0.6.0 (2026-12-21)
 
 - Preserve the user's exact words in the `Input Ledger` and separate them from active requirements. The translator clarifies goals, constraints, and acceptance; stack and implementation choices stay with the executor by default.

@@ -9,7 +9,7 @@ Use this reference when attaching to an OMP, Codex CLI, Pi, or OpenCode 2.x exec
 `omp_hydrate.py` is strictly read-only and reconstructs full context across 5 layers:
 
 1. **Session Resolution (`omp_hydrate.py list` / `inspect`)**
-   - Accepts a full UUID, ID prefix, direct `.jsonl` path, or `"latest"` (filtered by `--cwd`).
+   - Accepts a full UUID, unique ID prefix, exact title, direct `.jsonl` path, or `"latest"` (prefers `--cwd` matches; otherwise returns global latest). A full UUID with a matching native filename and header does not read other transcripts. Metadata previews are bounded to the first 82 lines and 128 KiB per file.
    - Searches `$PI_CODING_AGENT_DIR/sessions` (default `~/.omp/agent/sessions`).
 2. **Lease Check (`omp session lease --json -- <id>`)**
    - `held`: An active `omp` TUI currently owns this session. **Do not** dispatch via `omp -p --resume`, because `omp` will fork a new sibling session file instead of updating the open TUI. Use `herdr`, `tern`, or `terminal-app` (or clipboard).
@@ -17,7 +17,7 @@ Use this reference when attaching to an OMP, Codex CLI, Pi, or OpenCode 2.x exec
    - `unknown`: `omp` CLI wasn't accessible (e.g., sandbox restriction); check `omp_bridge.py discover` to see if an open pane owns it.
 3. **JSONL Tree Reconstruction**
    - `omp` stores sessions as a tree via `id` and `parentId`, not a flat array.
-   - Walking `parentId` backward from the latest leaf ensures abandoned `/tree` branches are separated from the active conversation branch.
+   - Walking `parentId` backward from the active leaf (respecting OMP's `activeLeafId` on late entries) separates abandoned `/tree` branches from the active conversation.
    - Extracts:
      - `model_change` / `thinking_level_change`
      - `compaction` summaries (`tokensBefore -> tokensAfter`)
@@ -49,7 +49,16 @@ By default, `omp_hydrate.py inspect` preserves **all** user prompts, assistant r
 ... [14200 chars compacted rerun with --turn-range 12:12 --full-tools] ...
 ```
 
-Use targeted follow-ups whenever an older turn's raw tool output or full thinking is needed:
+If deep inspection is slow or times out, use the exact session UUID or path and run:
+
+```bash
+python3 "$SKILL_DIR/scripts/omp_hydrate.py" inspect "<SESSION>" --resolve-only --json
+python3 "$SKILL_DIR/scripts/omp_hydrate.py" goal-status "<SESSION>" --json  # Long-running handoff
+```
+
+`--resolve-only` returns metadata and `not_read`; it skips transcript reconstruction, lease checks, all memory stores, project rules, and Goal. `goal-status` reads only the selected JSONL for persisted Goal state; it does not establish live state or ownership. Use independent bridge discovery for the live target. In Context Sync, report which layers were read and which were skipped, inaccessible, or incomplete; do not treat a timeout or access warning as an empty store.
+
+For older turn details, use targeted output. `--turn-range` and `--max-chars` limit rendered output, not the cost of reading the underlying transcript or memory stores:
 
 ```bash
 # Inspect turns 10..15 with complete tool arguments, outputs, and thinking

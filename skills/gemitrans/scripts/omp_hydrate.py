@@ -37,6 +37,9 @@ RECENT_FULL_TURNS = 6
 OLD_TOOL_PREVIEW_CHARS = 500
 RECENT_TOOL_PREVIEW_CHARS = 4000
 THINKING_PREVIEW_CHARS = 600
+SESSION_HEADER_SCAN_BYTES = 128 * 1024
+SESSION_HEADER_SCAN_LINES = 82
+SESSION_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
 def get_agent_dir() -> Path:
@@ -129,6 +132,10 @@ def encode_cwd_dirname(cwd: str) -> str:
     return f"--{cleaned}--"
 
 
+def _filename_session_id(path: Path) -> str:
+    return path.stem.split("_", 1)[-1]
+
+
 def parse_session_header(path: Path) -> Dict[str, Any]:
     meta: Dict[str, Any] = {
         "path": str(path),
@@ -149,29 +156,34 @@ def parse_session_header(path: Path) -> Dict[str, Any]:
     except OSError:
         return meta
 
-    # Fallback session id from <ts>_<uuid>.jsonl
-    stem = path.stem
-    if "_" in stem:
-        meta["session_id"] = stem.split("_", 1)[1]
-    else:
-        meta["session_id"] = stem
-
+    title_slot = ""
     try:
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
-            for idx, line in enumerate(fh):
+        with path.open("rb") as fh:
+            remaining = SESSION_HEADER_SCAN_BYTES
+            for _ in range(SESSION_HEADER_SCAN_LINES):
+                line = fh.readline(remaining)
+                if not line:
+                    break
+                remaining -= len(line)
+                if not remaining and not line.endswith(b"\n"):
+                    break
                 line = line.strip()
                 if not line:
                     continue
                 try:
-                    obj = json.loads(line)
+                    obj = json.loads(line.decode("utf-8", errors="replace"))
                 except json.JSONDecodeError:
                     continue
                 if not isinstance(obj, dict):
                     continue
                 etype = obj.get("type")
-                if etype == "session":
+                if etype == "title" and obj.get("v") == 1 and isinstance(obj.get("title"), str):
+                    title_slot = obj["title"]
+                elif etype == "session":
                     if obj.get("id"):
                         meta["session_id"] = str(obj["id"])
+                    if obj.get("title"):
+                        meta["title"] = str(obj["title"])
                     if obj.get("cwd"):
                         meta["cwd"] = str(obj["cwd"])
                     if obj.get("timestamp"):
@@ -185,10 +197,12 @@ def parse_session_header(path: Path) -> Dict[str, Any]:
                         preview = extract_text_from_content(msg.get("content")).strip()
                         if preview:
                             meta["first_user_preview"] = preview.replace("\n", " ")[:140]
-                if idx > 80 and meta["first_user_preview"] and meta["title"]:
+                if not remaining or (meta["version"] == 3 and title_slot and meta["first_user_preview"]):
                     break
     except OSError:
         pass
+    meta["title"] = title_slot or meta["title"]
+    meta["session_id"] = meta["session_id"] or _filename_session_id(path)
     return meta
 
 
@@ -218,20 +232,29 @@ def resolve_session(
     if not files:
         return None, [], f"No omp session .jsonl files found under {sessions_dir}"
 
-    metas = [parse_session_header(f) for f in files]
+    q = (target or "").strip().lower()
+    if SESSION_UUID.fullmatch(q):
+        named = [p for p in files if _filename_session_id(p).lower() == q]
+        if len(named) == 1:
+            meta = parse_session_header(named[0])
+            if meta["version"] is not None and meta["session_id"].lower() == q:
+                return named[0], [meta], ""
 
-    if not target or target.lower() == "latest":
+    if not q or q == "latest":
         if cwd:
             cands = set(project_path_candidates(cwd))
-            matched = [m for m in metas if m["cwd"] in cands or os.path.realpath(m["cwd"] or "") in cands]
-            if matched:
-                return Path(matched[0]["path"]), matched[:10], ""
-        return Path(metas[0]["path"]), metas[:10], ""
+            for path in files:
+                meta = parse_session_header(path)
+                if meta["cwd"] and (meta["cwd"] in cands or os.path.realpath(meta["cwd"]) in cands):
+                    return path, [meta], ""
+        return files[0], [parse_session_header(files[0])], ""
 
-    q = target.strip().lower()
+    metas = [parse_session_header(f) for f in files]
     exact = [m for m in metas if m["session_id"].lower() == q]
     if len(exact) == 1:
         return Path(exact[0]["path"]), exact, ""
+    if len(exact) > 1:
+        return None, exact[:10], f"Ambiguous session selector '{target}' matched {len(exact)} sessions."
 
     prefix = [
         m for m in metas
@@ -242,6 +265,11 @@ def resolve_session(
     if len(prefix) > 1:
         return None, prefix[:10], f"Ambiguous session selector '{target}' matched {len(prefix)} sessions."
 
+    titles = [m for m in metas if m["title"].lower() == q]
+    if len(titles) == 1:
+        return Path(titles[0]["path"]), titles, ""
+    if len(titles) > 1:
+        return None, titles[:10], f"Ambiguous session selector '{target}' matched {len(titles)} sessions."
     return None, metas[:10], f"Session '{target}' not found under {sessions_dir}."
 
 
@@ -347,9 +375,13 @@ def format_tool_args(name: str, args: Any) -> str:
     return ", ".join(shown)
 
 
-def reconstruct_session_tree(session_path: Path) -> Dict[str, Any]:
-    entries: List[Dict[str, Any]] = []
+def reconstruct_session_tree(session_path: Path, *, goal_only: bool = False) -> Dict[str, Any]:
+    header: Dict[str, Any] = {}
+    by_id: Dict[str, Dict[str, Any]] = {}
+    headerless_entries: List[Dict[str, Any]] = []
     parse_warnings: List[str] = []
+    title_slot = ""
+    total_entries = 0
 
     with session_path.open("r", encoding="utf-8", errors="replace") as fh:
         for line_no, raw_line in enumerate(fh, 1):
@@ -357,37 +389,43 @@ def reconstruct_session_tree(session_path: Path) -> Dict[str, Any]:
             if not stripped:
                 continue
             try:
-                obj = json.loads(stripped)
-                if isinstance(obj, dict):
-                    entries.append(obj)
-                else:
-                    parse_warnings.append(f"Line {line_no}: non-object JSON skipped")
+                entry = json.loads(stripped)
             except json.JSONDecodeError as exc:
                 parse_warnings.append(f"Line {line_no}: malformed JSON ({exc.msg})")
+                continue
+            if not isinstance(entry, dict):
+                parse_warnings.append(f"Line {line_no}: non-object JSON skipped")
+                continue
+            total_entries += 1
+            etype = entry.get("type")
+            if etype == "session":
+                if not header:
+                    header = entry
+                continue
+            if etype == "title" and entry.get("v") == 1 and isinstance(entry.get("title"), str):
+                title_slot = entry["title"]
+                continue
+            eid = entry.get("id")
+            if isinstance(eid, str) and eid:
+                if goal_only and etype != "mode_change":
+                    entry = {key: entry[key] for key in ("id", "parentId", "activeLeafId") if key in entry}
+                by_id[eid] = entry
+            elif not goal_only:
+                headerless_entries.append(entry)
+            elif etype == "mode_change":
+                parse_warnings.append(f"Line {line_no}: mode change has no entry ID")
 
-    header: Dict[str, Any] = {}
-    by_id: Dict[str, Dict[str, Any]] = {}
-    ordered_ids: List[str] = []
-    headerless_entries: List[Dict[str, Any]] = []
+    if title_slot and header:
+        header = {**header, "title": title_slot}
 
-    for entry in entries:
-        etype = entry.get("type")
-        if etype == "session":
-            if not header:
-                header = entry
-            continue
-        eid = entry.get("id")
-        if isinstance(eid, str) and eid:
-            by_id[eid] = entry
-            ordered_ids.append(eid)
-        else:
-            headerless_entries.append(entry)
-
-    # Walk backwards from the latest id entry (omp/pi appends new active branch turns)
+    # OMP late/off-branch entries can preserve a different active leaf.
     active_branch: List[Dict[str, Any]] = []
     active_ids: Set[str] = set()
-    if ordered_ids:
-        cur_id: Optional[str] = ordered_ids[-1]
+    if by_id:
+        last_id = next(reversed(by_id))
+        cur_id = by_id[last_id].get("activeLeafId", last_id)
+        if cur_id is not None and (not isinstance(cur_id, str) or cur_id not in by_id):
+            cur_id = next((eid for eid in reversed(by_id) if by_id[eid].get("activeLeafId", eid) == eid), None)
         seen: Set[str] = set()
         reversed_chain: List[Dict[str, Any]] = []
         while cur_id and cur_id not in seen and cur_id in by_id:
@@ -401,10 +439,13 @@ def reconstruct_session_tree(session_path: Path) -> Dict[str, Any]:
     else:
         active_branch = headerless_entries
 
+    if goal_only:
+        return {"header": header, "active_branch": active_branch, "parse_warnings": parse_warnings}
+
     # Identify abandoned / non-active branch entries (excluding sidecar telemetry like model_usage)
     parent_ids = {str(e.get("parentId")) for e in by_id.values() if e.get("parentId")}
     abandoned_ids = [
-        eid for eid in ordered_ids
+        eid for eid in by_id
         if eid not in active_ids and by_id[eid].get("type") not in ("model_usage",)
     ]
     abandoned_tips: List[Dict[str, Any]] = []
@@ -420,12 +461,36 @@ def reconstruct_session_tree(session_path: Path) -> Dict[str, Any]:
 
     return {
         "header": header,
-        "total_entries": len(entries),
+        "total_entries": total_entries,
         "active_branch": active_branch,
         "abandoned_branch_count": len(abandoned_ids),
         "abandoned_tips": abandoned_tips[-5:],
         "parse_warnings": parse_warnings,
     }
+
+
+def _persisted_goal(tree: Dict[str, Any]) -> Dict[str, Any]:
+    result: Dict[str, Any] = {"source": "omp_session_jsonl", "status": "unknown"}
+    if tree["parse_warnings"] or tree["header"].get("version") != 3 or not tree["header"].get("id"):
+        return {**result, "reason": "incomplete or unsupported OMP session format"}
+    latest = next((e for e in reversed(tree["active_branch"]) if e.get("type") == "mode_change"), None)
+    if latest is None:
+        return {**result, "status": "none"}
+    mode = latest.get("mode")
+    data = latest.get("data")
+    goal = data.get("goal") if isinstance(data, dict) else None
+    if goal is None and mode in ("none", "plan", "plan_paused", "vibe"):
+        return {**result, "status": "none"}
+    if (
+        isinstance(goal, dict)
+        and isinstance(goal.get("id"), str) and goal["id"]
+        and isinstance(goal.get("objective"), str) and goal["objective"].strip()
+        and all(type(goal.get(key)) in (int, float) for key in ("tokensUsed", "timeUsedSeconds", "createdAt", "updatedAt"))
+    ):
+        status = goal.get("status")
+        if (mode == "goal" and status in ("active", "complete", "budget-limited")) or (mode == "goal_paused" and status in ("paused", "complete")):
+            return {**result, "status": status, "goal": goal}
+    return {**result, "reason": "unrecognized persisted mode or Goal record"}
 
 
 def summarize_entry_preview(entry: Dict[str, Any]) -> str:
@@ -458,7 +523,7 @@ def extract_session_details(
     cwd = str(header.get("cwd") or "")
     model = ""
     thinking_level = ""
-    session_name = ""
+    session_name = str(header.get("title") or "")
     labels: List[Dict[str, Any]] = []
     compactions: List[Dict[str, Any]] = []
     branch_summaries: List[Dict[str, Any]] = []
@@ -498,7 +563,7 @@ def extract_session_details(
             thinking_level = str(entry.get("thinkingLevel") or entry.get("level") or "")
         elif etype == "session_info":
             if entry.get("name"):
-                session_name = str(entry["name"])
+                session_name = str(header.get("title") or entry["name"])
         elif etype == "label":
             labels.append({"targetId": entry.get("targetId"), "label": entry.get("label")})
         elif etype == "compaction":
@@ -1050,6 +1115,9 @@ def render_markdown_report(
     lines.append(f"- **Working Directory (`cwd`)**: `{details['cwd'] or '(unknown)'}`")
     lines.append(f"- **Model / Thinking**: `{details['active_model'] or '(unknown)'}` (thinking: `{details['thinking_level'] or 'default'}`)")
     lines.append(f"- **Lease Status**: `{lease['status']}` (source: `{lease['source']}`)" + (f" — {lease.get('detail', '')}" if lease.get("detail") else ""))
+    if "persisted_goal" in details:
+        goal = details["persisted_goal"]
+        lines.append(f"- **Persisted Goal**: `{goal['status']}`" + (f" — {goal['reason']}" if "reason" in goal else ""))
     lines.append(f"- **Tree Stats**: {details['active_branch_entries']} active-branch entries / {details['total_entries']} total JSONL lines; {len(details['turns'])} turns; {details['abandoned_branch_count']} off-branch entries")
     if project_docs:
         lines.append(f"- **Project Rule Files**: {', '.join(f'`{p}`' for p in project_docs)}")
@@ -1231,7 +1299,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_list.add_argument("--json", action="store_true", help="Output JSON")
 
     p_insp = sub.add_parser("inspect", help="Deeply inspect an omp session + memories")
-    p_insp.add_argument("target", nargs="?", default="", help="Session UUID, ID prefix, .jsonl path, or 'latest'")
+    p_insp.add_argument("target", nargs="?", default="", help="Session UUID, ID prefix, exact title, .jsonl path, or 'latest'")
     p_insp.add_argument("--cwd", default="", help="Fallback cwd hint")
     p_insp.add_argument("--sessions-dir", default=None, help="Override omp sessions dir")
     p_insp.add_argument("--turn-range", default="", help="Inclusive 1-based turn slice START:END")
@@ -1239,17 +1307,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_insp.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS, help="Output char cap (0 = unlimited)")
     p_insp.add_argument("--no-http", action="store_true", help="Skip HTTP fallback for claude-mem")
     p_insp.add_argument("--json", action="store_true", help="Output structured JSON")
+    p_insp.add_argument("--resolve-only", action="store_true", help="Only resolve bounded session metadata; skip transcript, lease and memories")
+
+    p_goal = sub.add_parser("goal-status", help="Read the persisted Goal on the active OMP session branch")
+    p_goal.add_argument("target", help="Session UUID, unique ID prefix, exact title, or .jsonl path")
+    p_goal.add_argument("--sessions-dir", default=None, help="Override omp sessions dir")
+    p_goal.add_argument("--json", action="store_true", help="Output structured JSON")
 
     args = parser.parse_args(argv)
     sessions_dir = get_sessions_dir(args.sessions_dir)
 
     if args.cmd == "list":
         files = discover_session_files(sessions_dir)
-        metas = [parse_session_header(f) for f in files]
+        metas = [parse_session_header(f) for f in (files if args.cwd else files[:args.limit])]
         if args.cwd:
             cands = set(project_path_candidates(args.cwd))
             metas.sort(key=lambda m: (0 if m["cwd"] in cands else 1, -m["mtime"]))
-        metas = metas[: args.limit]
+            metas = metas[:args.limit]
         if args.json:
             print(json.dumps({"sessions_dir": str(sessions_dir), "sessions": metas}, ensure_ascii=False, indent=2))
         else:
@@ -1262,8 +1336,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print(f"{m['session_id']}  {dt}  cwd={m['cwd'] or '?'}  {title}")
         return 0
 
-    if args.cmd == "inspect":
-        resolved, candidates, err = resolve_session(args.target or None, sessions_dir, cwd=args.cwd or None)
+    if args.cmd in ("inspect", "goal-status"):
+        if args.cmd == "goal-status" and args.target.strip().lower() in ("", "latest"):
+            payload = {"error": "goal-status requires an explicit session selector", "candidates": []}
+            print(json.dumps(payload) if args.json else payload["error"], file=sys.stdout if args.json else sys.stderr)
+            return 2
+        resolved, candidates, err = resolve_session(args.target or None, sessions_dir, cwd=getattr(args, "cwd", None) or None)
         if not resolved:
             payload = {"error": err, "candidates": candidates}
             if args.json:
@@ -1273,6 +1351,32 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 for c in candidates:
                     print(f"  - {c['session_id']}  cwd={c['cwd']}  {c['first_user_preview']}", file=sys.stderr)
             return 2
+
+        meta = candidates[0]
+        if args.cmd == "goal-status":
+            try:
+                goal = _persisted_goal(reconstruct_session_tree(resolved, goal_only=True))
+            except OSError as exc:
+                goal = {"source": "omp_session_jsonl", "status": "unknown", "reason": str(exc)}
+            payload = {"session_id": meta["session_id"], "path": str(resolved), **goal}
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                print(f"{meta['session_id']}: persisted Goal {goal['status']}")
+                if goal.get("goal"):
+                    print(goal["goal"]["objective"])
+                if goal.get("reason"):
+                    print(goal["reason"])
+            return 0
+
+        if args.resolve_only:
+            skipped = ["transcript", "lease", "magic_context", "claude_mem", "omp_memories", "project_docs", "goal"]
+            if args.json:
+                print(json.dumps({"session": meta, "not_read": skipped}, ensure_ascii=False, indent=2))
+            else:
+                print(f"{meta['session_id']}  cwd={meta['cwd'] or '?'}  {meta['title'] or meta['first_user_preview']}")
+                print(f"Not read: {', '.join(skipped)}")
+            return 0
 
         turn_range: Optional[Tuple[int, int]] = None
         if args.turn_range:
@@ -1284,6 +1388,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         tree = reconstruct_session_tree(resolved)
         details = extract_session_details(resolved, tree, full_tools=args.full_tools)
+        details["persisted_goal"] = _persisted_goal(tree)
         effective_cwd = details["cwd"] or args.cwd or os.getcwd()
 
         lease = check_omp_lease(details["session_id"])

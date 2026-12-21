@@ -51,7 +51,7 @@ class HostContractTests(unittest.TestCase):
         self.assertIn("`input_accepted` without `turn_started`", instructions)
         self.assertIn("fresh explicit `发送！` approval for any resend", instructions)
         manifest = json.loads((fixture.REPO / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "0.6.0")
+        self.assertEqual(manifest["version"], "0.7.0")
         command = (fixture.REPO / "commands/gemitrans.md").read_text(encoding="utf-8")
         self.assertIn("--executor omp|codex|pi|opencode", command)
         self.assertIn("T3 Code", command)
